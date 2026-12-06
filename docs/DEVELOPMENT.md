@@ -79,6 +79,31 @@ pnpm typecheck
 In dev, customer OTP codes are printed in the API console (no SMS provider yet). Start by
 creating a shop: `POST /api/v1/auth/signup`.
 
+### Using Supabase instead of the local database
+
+Tests always use the embedded database; only `pnpm dev` and production talk to Supabase.
+
+1. **Create the project in the Mumbai region (`ap-south-1`).** The region can't be changed later.
+2. **Turn off the Data API** (project settings), or at least remove `public` from its exposed
+   schemas. Our API does all data access. Migration `002_lock_down_public_api.sql` also revokes the
+   `anon` and `authenticated` roles' access, as a second layer.
+3. **Create the app's database role** once, in the SQL Editor (pick a long random password):
+
+   ```sql
+   CREATE ROLE retail_app LOGIN PASSWORD 'choose-a-long-random-password';
+   GRANT USAGE ON SCHEMA public TO retail_app;
+   ```
+
+   The app must connect as `retail_app`, never as `postgres`. Supabase's `postgres` role skips
+   row-level security, so the server warns about it in dev and refuses to start in production.
+4. **Download the SSL certificate** (database settings → SSL configuration) and save it as
+   `apps/api/supabase-ca.crt`. It's a public CA certificate, not a secret.
+5. **Set the two connection strings** in `apps/api/.env`. Examples are in `.env.example`.
+   - `MIGRATION_DATABASE_URL`: user `postgres.<project-ref>`, session pooler, port 5432
+   - `DATABASE_URL`: user `retail_app.<project-ref>`, transaction pooler, port 6543
+   - both end with `?sslmode=verify-full&sslrootcert=./supabase-ca.crt`
+6. Run `pnpm dev` (no `pnpm db` needed). It applies the migrations to Supabase, then starts the API.
+
 ---
 
 ## 4. Module boundaries

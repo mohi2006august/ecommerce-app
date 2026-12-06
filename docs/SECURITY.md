@@ -212,7 +212,10 @@ on unusual patterns.
 
 ## 15. Infrastructure security
 
-- Database and Redis on **private networks only**; no public IPs.
+- Database and Redis on **private networks only**; no public IPs. On Supabase, the database is
+  reachable from the internet, so the protections are a strong `retail_app` password,
+  `sslmode=verify-full`, the Data API turned off, and migration 002 revoking the `anon` and
+  `authenticated` roles.
 - TLS 1.2+ for all traffic, including internal connections to managed services.
 - CDN / WAF in front of the storefront and API (bot filtering, basic DDoS protection).
 - **MFA required** on the cloud console, GitHub, domain registrar, Razorpay and messaging

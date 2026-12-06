@@ -104,6 +104,17 @@ and update the old entry's status.
 - **Consequences:** One less service to run. Rate limits are in memory (per process). When scaling
   out, move jobs to a worker and rate limits to Redis/the database.
 
+### D-016 Supabase as the managed PostgreSQL
+- **Date:** 2026-12-07 · **Status:** Accepted
+- **Context:** The owner chose Supabase. It's plain PostgreSQL (RLS, triggers, custom roles all work)
+  with a Mumbai region and a free tier for development.
+- **Decision:** Use Supabase only as a database. Its Data API is turned off and locked down by
+  migration 002; Supabase Auth is not used. The app connects as `retail_app` through the
+  transaction pooler with full SSL verification. Production runs on the Pro plan, with the
+  point-in-time-recovery add-on once real money flows.
+- **Consequences:** Nothing in the code is Supabase-specific, so moving to RDS or Cloud SQL later
+  is a dump and restore. Supabase Storage remains an option for product images.
+
 ---
 
 ### Template

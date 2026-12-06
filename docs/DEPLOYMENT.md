@@ -48,7 +48,7 @@ Small and managed. A single shop doesn't need Kubernetes.
 | Worker | 1 instance running BullMQ jobs (webhooks, outbox, scheduled jobs) |
 | Admin/POS app | Static build served from the CDN |
 | Storefront | Next.js server (or the platform's Next.js hosting) in the same region |
-| Database | Managed PostgreSQL with point-in-time recovery, private network only |
+| Database | Supabase PostgreSQL, Mumbai, Pro plan + point-in-time recovery add-on, Data API off ([D-016](DECISIONS.md)). Any managed PostgreSQL works |
 | Redis | Managed, private network only |
 | Storage | S3-compatible bucket, private, served through the CDN with signed URLs where needed |
 
@@ -209,6 +209,7 @@ printer is the default; restart the print agent (P3+).
 
 - [ ] Domains, DNS and TLS for store, app and API
 - [ ] Production secrets in the secret manager; Razorpay **live** keys and webhook configured
+- [ ] Supabase: Data API off, app connects as `retail_app` with `sslmode=verify-full`, backups/PITR on
 - [ ] Policy pages published; Razorpay live activation confirmed
 - [ ] Opening balances (cash, bank, parties) and opening stock imported and checked
 - [ ] Staff accounts created with the right roles; 2FA on for privileged users
