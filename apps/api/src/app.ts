@@ -1,15 +1,28 @@
 import Fastify, { type FastifyBaseLogger } from 'fastify';
 import { config } from './config.ts';
+import { pool } from './core/db.ts';
 import { AppError } from './core/http.ts';
 import { authenticate } from './core/auth.ts';
 import { identityRoutes } from './modules/identity.ts';
 import { customerRoutes } from './modules/customers.ts';
+import { adminRoutes } from './modules/admin.ts';
+import { deviceRoutes } from './modules/devices.ts';
 import { catalogRoutes } from './modules/catalog.ts';
 import { inventoryRoutes } from './modules/inventory.ts';
+import { partyRoutes } from './modules/parties.ts';
+import { purchaseRoutes } from './modules/purchases.ts';
+import { posRoutes } from './modules/pos.ts';
+import { returnRoutes } from './modules/returns.ts';
 import { orderRoutes } from './modules/orders.ts';
 import { paymentRoutes, type Razorpay } from './modules/payments.ts';
+import { accountingRoutes } from './modules/accounting.ts';
+import { reportRoutes } from './modules/reports.ts';
 
-export type Deps = { razorpay: Razorpay; sendOtp: (phone: string, code: string) => Promise<void> };
+export type Deps = {
+  razorpay: Razorpay;
+  sendOtp: (phone: string, code: string) => Promise<void>;
+  sendEmail: (to: string, subject: string, text: string) => Promise<void>;
+};
 export type Ctx = Deps & { log: FastifyBaseLogger };
 
 const UNIQUE: Record<string, string> = {
@@ -17,7 +30,11 @@ const UNIQUE: Record<string, string> = {
   businesses_slug: 'This shop address is taken. Choose another shop_slug.',
   products_slug: 'A product with this slug already exists',
   variants_sku: 'This SKU already exists',
-  refunds_one_active: 'This payment has already been refunded',
+  barcodes_code: 'This barcode is already used by another product',
+  categories_name: 'This category already exists',
+  counters_code: 'This counter code is already used',
+  cash_sessions_one_open: 'This counter already has an open shift',
+  purchase_bills_supplier_no: 'This supplier bill number was already entered',
 };
 
 type Err = Error & {
@@ -32,12 +49,13 @@ export function buildApp(deps: Deps) {
   app.addHook('onRoute', r => {
     if (!r.config?.auth) throw new Error(`${r.method} ${r.url}: set config.auth to public, customer, staff or a permission`);
   });
-  app.addHook('onRequest', async req => {
-    // CSRF: browsers always send Origin on cross-site POSTs; cookies are SameSite=Lax too.
+  app.addHook('onRequest', async (req, reply) => {
     const origin = req.headers.origin;
-    if (origin && req.method !== 'GET' && req.method !== 'HEAD' && !config.allowedOrigins.includes(origin)) {
-      throw new AppError(403, 'BAD_ORIGIN', 'Cross-site request blocked');
-    }
+    const allowed = !!origin && config.allowedOrigins.includes(origin);
+    // CORS for our own frontends (cookies included); everyone else gets no CORS headers.
+    if (allowed) reply.header('access-control-allow-origin', origin).header('access-control-allow-credentials', 'true').header('vary', 'Origin');
+    // CSRF: browsers always send Origin on cross-site POSTs; cookies are SameSite=Lax too.
+    if (origin && !allowed && req.method !== 'GET' && req.method !== 'HEAD') throw new AppError(403, 'BAD_ORIGIN', 'Cross-site request blocked');
     await authenticate(req);
   });
 
@@ -54,11 +72,29 @@ export function buildApp(deps: Deps) {
       .send({ type: 'about:blank', title: e.message, status: e.status, code: e.code, ...e.extra });
   });
 
-  identityRoutes(app);
+  app.options('/*', { config: { auth: 'public' } }, (_req, reply) => reply
+    .header('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE')
+    .header('access-control-allow-headers', 'content-type, idempotency-key, x-override-token')
+    .header('access-control-max-age', '600').code(204).send());
+  app.get('/health/live', { config: { auth: 'public' } }, async () => ({ ok: true }));
+  app.get('/health/ready', { config: { auth: 'public' } }, async () => {
+    await pool.query('SELECT 1');
+    return { ok: true };
+  });
+
+  identityRoutes(app, ctx);
   customerRoutes(app, ctx);
+  adminRoutes(app);
+  deviceRoutes(app);
   catalogRoutes(app);
   inventoryRoutes(app);
+  partyRoutes(app);
+  purchaseRoutes(app);
+  posRoutes(app, ctx);
+  returnRoutes(app, ctx);
   orderRoutes(app, ctx);
   paymentRoutes(app, ctx);
+  accountingRoutes(app, ctx);
+  reportRoutes(app);
   return app;
 }

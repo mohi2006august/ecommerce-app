@@ -2,6 +2,10 @@ import pg from 'pg';
 import { config } from '../config.ts';
 
 pg.types.setTypeParser(20, Number); // bigint paise → number; exact below 2^53 paise (₹90 trillion)
+pg.types.setTypeParser(1082, (v: string) => v); // date → 'YYYY-MM-DD', no timezone shifts
+
+/** Today's date in India, as 'YYYY-MM-DD'. */
+export const todayIST = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
 export type Db = pg.PoolClient;

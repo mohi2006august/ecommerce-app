@@ -1,7 +1,8 @@
 import { argon2, randomBytes, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { pool, SYSTEM, tx } from './db.ts';
+import { config } from '../config.ts';
+import { audit, pool, SYSTEM, tx, type Db } from './db.ts';
 import { AppError, getCookie, newToken, notFound, setCookie, sha256 } from './http.ts';
 
 // ── Passwords: Argon2id with OWASP settings, stored alongside each hash so they can be raised later ──
@@ -62,6 +63,20 @@ export async function endSession(req: FastifyRequest, reply: FastifyReply) {
   setCookie(reply, KINDS[a.kind].cookie, '', KINDS[a.kind].path, 0);
 }
 
+const TOTP_ROLES = new Set(['Owner', 'Manager', 'Accountant']);
+const TOTP_SETUP_ROUTES = new Set(['/api/v1/me', '/api/v1/me/totp/setup', '/api/v1/me/totp/enable', '/api/v1/auth/logout']);
+
+// ── Registered counter devices: an HttpOnly cookie that PIN login and manager overrides require ──
+export const DEVICE_COOKIE = { name: 'did', path: '/api', maxAge: 365 * 86400 };
+export async function deviceCounter(req: FastifyRequest) {
+  const key = getCookie(req, DEVICE_COOKIE.name);
+  if (!key) throw new AppError(401, 'DEVICE_NOT_REGISTERED', 'This device is not a registered counter');
+  const { rows: [counter] } = await tx(SYSTEM, c => c.query(
+    'SELECT id, business_id, code, location_id FROM counters WHERE device_key_hash = $1 AND is_active', [sha256(key)]));
+  if (!counter) throw new AppError(401, 'DEVICE_NOT_REGISTERED', 'This device is not a registered counter');
+  return counter as { id: string; business_id: string; code: string; location_id: string };
+}
+
 const shopIds = new Map<string, string>();
 async function shopId(slug: string) {
   let id = shopIds.get(slug);
@@ -96,9 +111,14 @@ export async function authenticate(req: FastifyRequest) {
     return;
   }
   const { rows: [m] } = await tx(s.business_id, c => c.query(
-    `SELECT r.name, r.permissions, r.limits FROM memberships m JOIN roles r ON r.id = m.role_id
+    `SELECT r.name, r.permissions, r.limits, u.totp_enabled_at FROM memberships m
+     JOIN roles r ON r.id = m.role_id JOIN users u ON u.id = m.user_id
      WHERE m.user_id = $1 AND m.status = 'active'`, [s.user_id]));
   if (!m) throw new AppError(401, 'UNAUTHENTICATED', 'Your access to this shop has ended');
+  // docs/SECURITY.md §5: owners, managers and accountants must turn on 2FA before doing anything else.
+  if (config.production && TOTP_ROLES.has(m.name) && !m.totp_enabled_at && !TOTP_SETUP_ROUTES.has(req.routeOptions.url ?? '')) {
+    throw new AppError(403, 'TOTP_SETUP_REQUIRED', 'Turn on two-factor authentication first');
+  }
   req.actor = {
     kind, sessionId: s.id, businessId: s.business_id, userId: s.user_id,
     role: m.name, permissions: new Set(m.permissions), limits: m.limits,
@@ -118,10 +138,23 @@ export function customer(req: FastifyRequest): Customer {
   return req.actor;
 }
 
-/** Role limits (max discount %, max refund/adjustment in paise). Above the limit needs a manager. */
-export function withinLimit(a: Staff, permission: string, value: number) {
+/**
+ * Role limits (max discount %, max refund/adjustment in paise). Above the limit the request needs a
+ * one-time manager override token (X-Override-Token), consumed inside the caller's transaction.
+ */
+export async function checkLimit(c: Db, req: FastifyRequest, a: Staff, permission: string, value: number) {
   const limit = a.limits[permission];
-  if (limit !== undefined && value > limit) {
-    throw new AppError(403, 'OVERRIDE_REQUIRED', 'This needs a manager’s approval', { permission, requested: value, limit });
+  if (limit === undefined || value <= limit) return;
+  const token = req.headers['x-override-token'];
+  if (typeof token === 'string') {
+    const { rows: [o] } = await c.query(
+      `UPDATE overrides SET used_at = now(), used_by = $3
+       WHERE token_hash = $1 AND permission = $2 AND used_at IS NULL AND expires_at > now() AND max_value >= $4 AND granted_by <> $3
+       RETURNING granted_by`, [sha256(token), permission, a.userId, value]);
+    if (o) {
+      await audit(c, { businessId: a.businessId, userId: a.userId, action: 'override.used', data: { permission, value, granted_by: o.granted_by } });
+      return;
+    }
   }
+  throw new AppError(403, 'OVERRIDE_REQUIRED', 'This needs a manager’s approval', { permission, requested: value, limit });
 }

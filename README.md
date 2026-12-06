@@ -3,9 +3,9 @@
 Point of sale, online store, inventory and accounting in one system, built for Indian
 retail shops.
 
-> **Status:** backend core in progress. Signups, sessions, permissions, the posting core and
-> Razorpay checkout are built and tested. POS billing, purchases, GST invoices and the frontends
-> are next ([roadmap](docs/ROADMAP.md)).
+> **Status:** the backend for roadmap phases 1–4 is built and tested (50 tests). It runs with mock
+> keys: SMS/email print to the console, and Razorpay is faked in tests. The frontends (POS, back
+> office, storefront) are next ([roadmap](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -23,22 +23,39 @@ pnpm db
 pnpm dev
 ```
 
-`pnpm db` starts the database in the background; `pnpm db:stop` stops it.
+`pnpm db` starts the database in the background; `pnpm db:stop` stops it. `pnpm seed` adds a demo
+shop with products, a counter and test logins (listed in `apps/api/scripts/seed.ts`).
 
 Run the tests with `pnpm test`. More detail is in [Development](docs/DEVELOPMENT.md#3-getting-started).
 
 ## Built so far (`apps/api`)
 
-- **Signups:** owner (`POST /api/v1/auth/signup` creates the business), employees (invite link →
-  `POST /api/v1/staff/invites/accept`), customers (phone OTP on `/store/v1/{shop}/auth/otp/*`)
-- **Access:** login/logout, server-side sessions, 5 default roles with permissions and limits,
-  deactivation that cuts access instantly, audit log, row-level security per business
-- **Posting core:** double-entry journal (unbalanced entries are refused by the database) and stock
-  ledger with weighted average cost; opening stock and adjustments
-- **Catalog:** products with variants; public catalog per shop
-- **Payments:** checkout with stock reservation, Razorpay orders, signed + idempotent webhooks,
-  confirmation via Razorpay's API, refunds, automatic refund of late/duplicate payments, and a sweep
-  that catches missed webhooks and expires unpaid orders
+- **Signups & access:** owner signup (creates the business), employee invite links, customer phone
+  OTP; server-side sessions; 2FA (TOTP) with enforcement in production; password reset; counter
+  devices with cashier PIN switching; one-time manager overrides; default + custom roles with limits;
+  instant deactivation; audit log; row-level security per business
+- **Catalog:** products, variants, categories, edits with price history, archiving, barcodes
+  (internal EAN-13 generation), scan lookup, bulk import with opening stock
+- **POS:** GST bills (CGST/SGST/IGST, composition scheme, round-off), gap-free numbering per
+  counter and financial year, cash/UPI/card/credit/store-credit/split tenders, dynamic UPI QR,
+  discount and price rules, credit limits, voids within the shift, held bills, shifts with cash
+  in/out, blind count, X/Z reports and cash short/over
+- **Returns:** credit notes with restock, refunds by cash/card/UPI/store credit/account/original
+  online payment (partial Razorpay refunds), exchanges that settle only the difference
+- **Purchases:** supplier bills with GST input, weighted average cost, cancellation, returns to
+  supplier; supplier and customer payments matched to the oldest bills
+- **Online store:** catalog, checkout with stock reservation, Razorpay orders, signed + idempotent
+  webhooks, missed-webhook sweep, cancellation with refund, packing (invoice from the advance),
+  ready/collected, online returns
+- **Accounting:** automatic double-entry for everything (the database refuses unbalanced entries),
+  opening balances, expenses, transfers, manual journals (system accounts protected), period lock,
+  Razorpay settlement sync
+- **Reports:** trial balance, P&L, balance sheet, account ledgers, party statements, ageing, sales,
+  profit by item, stock valuation, GST summary (GSTR-1/3B, HSN), staff exceptions, today dashboard,
+  CSV export
+- **Inventory:** stock ledger, adjustments with limits, stock counts, low-stock alerts
+- **Platform:** CORS for the frontends, health checks, nightly integrity checks, demo seed,
+  Dockerfile, GitHub Actions CI
 
 ## What it does
 

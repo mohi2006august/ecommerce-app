@@ -9,6 +9,7 @@
     "db": "node scripts/db.ts",
     "db:stop": "node scripts/db.ts stop",
     "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "seed": "node --env-file-if-exists=.env scripts/seed.ts",
     "dev": "node --env-file-if-exists=.env scripts/migrate.ts && node --env-file-if-exists=.env --watch src/server.ts",
     "start": "node src/server.ts",
     "test": "node scripts/test.ts",

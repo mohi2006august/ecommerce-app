@@ -8,12 +8,16 @@ import { AppError, hmac, notFound, S, safeEqual, sha256 } from '../core/http.ts'
 import { staff } from '../core/auth.ts';
 import { ACC, postJournal, releaseOrder, reverseJournal } from '../core/posting.ts';
 
-export type RzpPayment = { id: string; order_id: string; amount: number; currency: string; status: string };
+export type RzpPayment = { id: string; order_id?: string; amount: number; currency: string; status: string };
+export type RzpSettlement = { id: string; amount: number; fees: number; tax: number; utr?: string; created_at: number };
 export type Razorpay = {
   createOrder(o: { amount: number; currency: 'INR'; receipt: string; notes: Record<string, string> }): Promise<{ id: string }>;
   fetchPayment(id: string): Promise<RzpPayment>;
   fetchOrderPayments(orderId: string): Promise<RzpPayment[]>;
   refund(paymentId: string, o: { amount: number; notes: Record<string, string> }): Promise<{ id: string; status: string }>;
+  createQr(o: { amount: number; notes: Record<string, string>; closeBy: number }): Promise<{ id: string; image_url: string }>;
+  closeQr(qrId: string): Promise<unknown>;
+  fetchSettlements(): Promise<RzpSettlement[]>;
 };
 
 export function razorpayClient(keyId: string, keySecret: string): Razorpay {
@@ -38,6 +42,11 @@ export function razorpayClient(keyId: string, keySecret: string): Razorpay {
     fetchPayment: p => call('GET', `/payments/${id(p)}`),
     fetchOrderPayments: async o => (await call('GET', `/orders/${id(o)}/payments`)).items ?? [],
     refund: (p, o) => call('POST', `/payments/${id(p)}/refund`, o),
+    createQr: o => call('POST', '/payments/qr_codes', {
+      type: 'upi_qr', usage: 'single_use', fixed_amount: true, payment_amount: o.amount, description: 'Counter bill', close_by: o.closeBy, notes: o.notes,
+    }),
+    closeQr: q => call('POST', `/payments/qr_codes/${id(q)}/close`),
+    fetchSettlements: async () => (await call('GET', '/settlements?count=100')).items ?? [],
   };
 }
 
@@ -87,20 +96,37 @@ export async function processCapturedPayment(ctx: Ctx, p: RzpPayment) {
   if (refundThis) await refundPayment(ctx, businessId, refundThis, 'Payment received for an order that is no longer open');
 }
 
-/** Full refund of a Razorpay payment. Posts the journal once Razorpay accepts the refund. */
-export async function refundPayment(ctx: Ctx, businessId: string, paymentId: string, reason: string, userId?: string) {
+/**
+ * Refunds a Razorpay or counter-UPI-QR payment (all of what's left, or `amount`). The customer's
+ * advance is debited only once Razorpay accepts; if the refund fails, the money stays as store credit.
+ * Money for an active order or a bill must go through cancellation or a return (creditNoteId).
+ */
+export async function refundPayment(ctx: Ctx, businessId: string, paymentId: string, reason: string, userId?: string,
+  o: { amount?: number; creditNoteId?: string } = {}) {
   const r = await tx(businessId, async c => {
     const { rows: [p] } = await c.query(
-      `SELECT p.amount_paise, p.provider_ref, o.status AS order_status, o.payment_id = p.id AS is_order_payment
+      `SELECT p.amount_paise, p.provider_ref, p.invoice_id, o.status AS order_status, o.payment_id = p.id AS is_order_payment
        FROM payments p LEFT JOIN orders o ON o.id = p.order_id
-       WHERE p.id = $1 AND p.method = 'razorpay' AND p.direction = 'in' FOR UPDATE OF p`, [paymentId]);
-    if (!p) throw notFound('Razorpay payment');
-    if (p.is_order_payment && p.order_status === 'placed') throw new AppError(409, 'ORDER_ACTIVE', 'Cancel the order to refund its payment');
+       WHERE p.id = $1 AND p.method IN ('razorpay', 'upi_qr') AND p.direction = 'in' FOR UPDATE OF p`, [paymentId]);
+    if (!p) throw notFound('Online payment');
+    if (!o.creditNoteId) {
+      if (p.is_order_payment && ['placed', 'packed', 'ready_for_pickup', 'collected'].includes(p.order_status)) {
+        throw new AppError(409, 'ORDER_ACTIVE', 'Cancel or return the order to refund its payment');
+      }
+      if (p.invoice_id) throw new AppError(409, 'PAYMENT_ON_BILL', 'This payment is part of a bill. Make a return instead.');
+    }
+    const { rows: [{ refunded }] } = await c.query(
+      `SELECT coalesce(sum(amount_paise), 0)::bigint AS refunded FROM refunds WHERE payment_id = $1 AND status <> 'failed'`, [paymentId]);
+    const amount = o.amount ?? p.amount_paise - refunded;
+    if (amount <= 0 || refunded + amount > p.amount_paise) {
+      throw new AppError(409, 'ALREADY_REFUNDED', `Only ₹${(p.amount_paise - refunded) / 100} of this payment can still be refunded`);
+    }
     const { rows: [refund] } = await c.query(
-      `INSERT INTO refunds (business_id, payment_id, amount_paise, status, reason, created_by) VALUES ($1, $2, $3, 'pending', $4, $5) RETURNING id`,
-      [businessId, paymentId, p.amount_paise, reason, userId ?? null]);
-    await audit(c, { businessId, userId, action: 'payment.refund_requested', entityType: 'refund', entityId: refund.id, data: { payment_id: paymentId, amount_paise: p.amount_paise, reason } });
-    return { amount: p.amount_paise as number, providerRef: p.provider_ref as string, refundId: refund.id as string };
+      `INSERT INTO refunds (business_id, payment_id, amount_paise, status, reason, credit_note_id, created_by)
+       VALUES ($1, $2, $3, 'pending', $4, $5, $6) RETURNING id`,
+      [businessId, paymentId, amount, reason, o.creditNoteId ?? null, userId ?? null]);
+    await audit(c, { businessId, userId, action: 'payment.refund_requested', entityType: 'refund', entityId: refund.id, data: { payment_id: paymentId, amount_paise: amount, reason } });
+    return { amount: amount as number, providerRef: p.provider_ref as string, refundId: refund.id as string };
   });
   let rz: { id: string; status: string };
   try {
@@ -145,13 +171,45 @@ async function settleRefund(entity: { id: string; notes?: { refund_id?: string }
   });
 }
 
-async function handleEvent(ctx: Ctx, event: { event: string; payload?: Record<string, { entity: any }> }) {
+/**
+ * A customer paid a counter QR: record the money as an unapplied advance. The cashier then uses it as
+ * the bill's `upi_qr` tender; if the bill never happens it can be refunded.
+ */
+async function processQrPayment(ctx: Ctx, qrId: string, p: RzpPayment) {
+  if (p.status !== 'captured') return;
+  const { rows: [q] } = await tx(SYSTEM, c => c.query('SELECT id, business_id FROM upi_qr_requests WHERE provider_qr_id = $1', [qrId]));
+  if (!q) {
+    ctx.log.warn({ qrId, paymentId: p.id }, 'UPI QR payment for an unknown QR');
+    return;
+  }
+  await tx(q.business_id, async c => {
+    const { rows: [req] } = await c.query('SELECT status FROM upi_qr_requests WHERE id = $1 FOR UPDATE', [q.id]);
+    const { rows: [pay] } = await c.query(
+      `INSERT INTO payments (business_id, direction, method, amount_paise, provider_ref) VALUES ($1, 'in', 'upi_qr', $2, $3)
+       ON CONFLICT (method, provider_ref) DO NOTHING RETURNING id`, [q.business_id, p.amount, p.id]);
+    if (!pay) return; // already recorded
+    const entryId = await postJournal(c, {
+      businessId: q.business_id, sourceType: 'payment', sourceId: pay.id, narration: `Counter UPI ${p.id}`,
+      lines: [{ account: ACC.razorpayClearing, debit: p.amount }, { account: ACC.customerAdvances, credit: p.amount }],
+    });
+    await c.query('UPDATE payments SET journal_entry_id = $2 WHERE id = $1', [pay.id, entryId]);
+    await c.query(`UPDATE upi_qr_requests SET status = 'paid', payment_id = $2 WHERE id = $1`, [q.id, pay.id]);
+    if (req.status === 'closed') ctx.log.warn({ qrRequestId: q.id }, 'UPI QR paid after it was closed; use it on a bill or refund it');
+  });
+}
+
+async function handleEvent(ctx: Ctx,event: { event: string; payload?: Record<string, { entity: any }> }) {
   switch (event.event) {
     case 'payment.captured':
     case 'order.paid': {
       const id = event.payload?.payment?.entity?.id;
       // Re-fetch instead of trusting the webhook body for amount and status.
       if (typeof id === 'string') await processCapturedPayment(ctx, await ctx.razorpay.fetchPayment(id));
+      return;
+    }
+    case 'qr_code.credited': {
+      const qrId = event.payload?.qr_code?.entity?.id, paymentId = event.payload?.payment?.entity?.id;
+      if (typeof qrId === 'string' && typeof paymentId === 'string') await processQrPayment(ctx, qrId, await ctx.razorpay.fetchPayment(paymentId));
       return;
     }
     case 'refund.processed':

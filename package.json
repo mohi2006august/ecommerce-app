@@ -4,6 +4,7 @@
     "db": "pnpm --filter @retail/api db",
     "db:stop": "pnpm --filter @retail/api db:stop",
     "dev": "pnpm --filter @retail/api dev",
+    "seed": "pnpm --filter @retail/api seed",
     "test": "pnpm --filter @retail/api test",
     "typecheck": "pnpm --filter @retail/api typecheck"
   }

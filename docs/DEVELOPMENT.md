@@ -24,27 +24,39 @@ apps/
       config.ts         environment variables
       core/
         db.ts           pool, tx() scoped to one business (row-level security), audit()
-        auth.ts         Argon2id passwords, sessions, permission + limit checks
+        auth.ts         Argon2id passwords, sessions, devices, permission + limit/override checks
         http.ts         AppError, cookies, rate limit, idempotency, schema helpers
         permissions.ts  permission catalog + default roles
         posting.ts      the posting core: journal + stock ledger
+        gst.ts          GST per line, bill discounts, round-off, financial year
+        sales.ts        posting a sale (POS and online packing), voids
+        crypto.ts       AES-GCM for stored secrets, TOTP
+        messaging.ts    SMS/email senders (dev: console)
       modules/
-        identity.ts     owner signup, login, staff invites, deactivation
+        identity.ts     owner signup, login, 2FA, password reset, staff invites
         customers.ts    phone-OTP signup/login for the storefront
-        catalog.ts      products, variants, public catalog
-        inventory.ts    stock adjustments
-        orders.ts       checkout, confirmation, cancellation
+        admin.ts        business settings, roles, audit log, notifications, integrity checks
+        devices.ts      counters, device registration, PIN switching, manager overrides
+        catalog.ts      products, variants, categories, barcodes, bulk import
+        inventory.ts    adjustments, low stock, stock counts
+        parties.ts      customers/suppliers, statements, payments
+        purchases.ts    supplier bills, cancellation, returns to supplier
+        pos.ts          counter bills, voids, held bills, shifts, UPI QR
+        returns.ts      credit notes, exchanges
+        orders.ts       checkout, cancellation, packing, pickup
         payments.ts     Razorpay client, webhooks, refunds, missed-webhook sweep
+        accounting.ts   accounts, opening balances, expenses, transfers, journals, period lock, settlements
+        reports.ts      financial, GST, sales, stock and staff reports; dashboard
     migrations/         numbered .sql files
-    scripts/            db.ts (embedded Postgres), migrate.ts, test.ts
+    scripts/            db.ts (embedded Postgres), migrate.ts, seed.ts, test.ts
     test/               node:test suites
   admin/                (later) React PWA: back office + POS
   storefront/           (later) Next.js
 docs/
 ```
 
-Later modules (purchasing, sales/POS, parties, accounting reports, notifications) follow the same
-pattern: one file per module in `modules/`, money and stock only through `core/posting.ts`.
+New modules follow the same pattern: one file per module in `modules/`, money and stock only
+through `core/posting.ts` (and `core/sales.ts` for sales).
 
 ## 3. Getting started
 
@@ -76,8 +88,10 @@ pnpm test
 pnpm typecheck
 ```
 
-In dev, customer OTP codes are printed in the API console (no SMS provider yet). Start by
-creating a shop: `POST /api/v1/auth/signup`.
+In dev, customer OTP codes and password-reset emails are printed in the API console (no SMS or
+email provider yet). For demo data, run `pnpm seed`: a shop, products with stock, a counter, a
+supplier, a customer and test logins (listed in `apps/api/scripts/seed.ts`). To see server errors
+while testing, run `LOG_LEVEL=error pnpm test`.
 
 ### Using Supabase instead of the local database
 

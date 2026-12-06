@@ -56,6 +56,10 @@ Small and managed. A single shop doesn't need Kubernetes.
 
 ## 3. CI/CD pipeline
 
+> **Built so far:** `.github/workflows/ci.yml` runs the type check and all tests on every push to
+> `main` and every pull request. The `Dockerfile` at the repo root builds the API image (run
+> `node scripts/migrate.ts` before starting a new version). The deploy steps below come later.
+
 **On every pull request**
 
 1. Install with frozen lockfile

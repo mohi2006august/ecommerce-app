@@ -2,11 +2,25 @@
 import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../app.ts';
 import { config } from '../config.ts';
-import { audit, tx } from '../core/db.ts';
+import { audit, tx, type Db } from '../core/db.ts';
 import { AppError, idempotent, notFound, S } from '../core/http.ts';
 import { customer, staff, type Staff } from '../core/auth.ts';
 import { mainLocation, nextNumber, releaseOrder, reserve } from '../core/posting.ts';
+import { postInvoice } from '../core/sales.ts';
 import { checkoutSignatureValid, processCapturedPayment, refundPayment } from './payments.ts';
+
+async function orderDetail(c: Db, id: string, partyId?: string) {
+  const { rows: [o] } = await c.query(
+    `SELECT o.id, o.number, o.status, o.fulfilment_type, o.total_paise, o.party_id, p.name AS customer_name, p.phone AS customer_phone,
+       o.invoice_id, i.number AS invoice_number, o.placed_at, o.cancelled_at, o.cancel_reason, o.created_at
+     FROM orders o JOIN parties p ON p.id = o.party_id LEFT JOIN sales_invoices i ON i.id = o.invoice_id
+     WHERE o.id = $1 AND ($2::uuid IS NULL OR o.party_id = $2)`, [id, partyId ?? null]);
+  if (!o) throw notFound('Order');
+  const lines = (await c.query(
+    `SELECT l.variant_id, pr.name, v.sku, v.option_values, l.qty::text, l.unit_price_paise, l.total_paise
+     FROM order_lines l JOIN product_variants v ON v.id = l.variant_id JOIN products pr ON pr.id = v.product_id WHERE l.order_id = $1`, [id])).rows;
+  return { ...o, lines };
+}
 
 /** Cancels an open order, releases its stock and refunds any captured payment. */
 export async function cancelOrder(ctx: Ctx, businessId: string, orderId: string, o: { reason: string; partyId?: string; actor?: Staff }) {
@@ -119,6 +133,53 @@ export function orderRoutes(app: FastifyInstance, ctx: Ctx) {
       [cust.partyId]));
     return { orders: rows };
   });
+
+  app.get('/store/v1/:shop/orders/:id', {
+    config: { auth: 'customer' },
+    schema: { params: { type: 'object', properties: { shop: { type: 'string' }, id: S.uuid }, required: ['shop', 'id'] } },
+  }, async req => {
+    const cust = customer(req);
+    return tx(cust.businessId, c => orderDetail(c, (req.params as { id: string }).id, cust.partyId));
+  });
+
+  app.get('/api/v1/orders/:id', { config: { auth: 'orders.view' }, schema: { params: S.idParam } }, async req => {
+    const a = staff(req);
+    return tx(a.businessId, c => orderDetail(c, (req.params as { id: string }).id));
+  });
+
+  // Packing is when the goods are invoiced (docs/ACCOUNTING.md §3.1): the customer's advance pays the
+  // invoice and the reserved units leave stock.
+  app.post('/api/v1/orders/:id/pack', { config: { auth: 'orders.fulfil' }, schema: { params: S.idParam } }, async req => {
+    const a = staff(req);
+    const id = (req.params as { id: string }).id;
+    return tx(a.businessId, async c => {
+      const { rows: [o] } = await c.query('SELECT status, party_id, total_paise FROM orders WHERE id = $1 FOR UPDATE', [id]);
+      if (!o) throw notFound('Order');
+      if (o.status !== 'placed') throw new AppError(409, 'ORDER_NOT_PLACED', `Only paid orders can be packed (this one is ${o.status})`);
+      const { rows: lines } = await c.query('SELECT variant_id, qty::text, unit_price_paise FROM order_lines WHERE order_id = $1', [id]);
+      const invoice = await postInvoice(c, {
+        businessId: a.businessId, userId: a.userId, channel: 'online', partyId: o.party_id, orderId: id,
+        lines: lines.map(l => ({ variantId: l.variant_id, qty: l.qty, unitPricePaise: l.unit_price_paise })),
+        tenders: [{ method: 'advance', amountPaise: o.total_paise }],
+      });
+      await c.query(`UPDATE orders SET status = 'packed', invoice_id = $2 WHERE id = $1`, [id, invoice.id]);
+      await audit(c, { businessId: a.businessId, userId: a.userId, action: 'order.packed', entityType: 'order', entityId: id, data: { invoice: invoice.number } });
+      return orderDetail(c, id);
+    });
+  });
+
+  for (const [step, from, to] of [['ready', ['packed'], 'ready_for_pickup'], ['complete', ['packed', 'ready_for_pickup'], 'collected']] as const) {
+    app.post(`/api/v1/orders/:id/${step}`, { config: { auth: 'orders.fulfil' }, schema: { params: S.idParam } }, async req => {
+      const a = staff(req);
+      const id = (req.params as { id: string }).id;
+      return tx(a.businessId, async c => {
+        const r = await c.query('UPDATE orders SET status = $2 WHERE id = $1 AND status = ANY($3) RETURNING id', [id, to, from]);
+        if (!r.rowCount) throw new AppError(409, 'WRONG_ORDER_STATUS', `The order must be ${from.join(' or ')} first`);
+        await audit(c, { businessId: a.businessId, userId: a.userId, action: `order.${to}`, entityType: 'order', entityId: id });
+        return orderDetail(c, id);
+      });
+    });
+  }
 
   app.post('/store/v1/:shop/orders/:id/cancel', {
     config: { auth: 'customer' },

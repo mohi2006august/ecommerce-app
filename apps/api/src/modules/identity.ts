@@ -1,10 +1,12 @@
 // Owner (admin) signup, staff login, employee invites. See docs/STAFF_AND_PERMISSIONS.md.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { Ctx } from '../app.ts';
 import { config } from '../config.ts';
 import { audit, pool, SYSTEM, tx } from '../core/db.ts';
 import { AppError, newToken, notFound, rateLimit, S, sha256, slugify } from '../core/http.ts';
 import { dummyHash, endSession, hashPassword, staff, startSession, verifyPassword } from '../core/auth.ts';
+import { decrypt, encrypt, toBase32, totpValid } from '../core/crypto.ts';
 import { DEFAULT_ROLES } from '../core/permissions.ts';
 import { seedAccounts } from '../core/posting.ts';
 
@@ -14,18 +16,19 @@ const INVITE_ROLES = ['Manager', 'Cashier', 'Stock', 'Accountant']; // ownership
 
 async function me(businessId: string, userId: string) {
   const { rows: [r] } = await tx(businessId, c => c.query(
-    `SELECT u.id, u.name, u.email, b.id AS business_id, b.name AS business_name, b.slug, r.name AS role, r.permissions
+    `SELECT u.id, u.name, u.email, u.totp_enabled_at IS NOT NULL AS totp_enabled, b.id AS business_id, b.name AS business_name,
+       b.slug, r.name AS role, r.permissions
      FROM memberships m JOIN users u ON u.id = m.user_id JOIN businesses b ON b.id = m.business_id JOIN roles r ON r.id = m.role_id
      WHERE m.user_id = $1 AND m.status = 'active'`, [userId]));
   return {
-    user: { id: r.id, name: r.name, email: r.email },
+    user: { id: r.id, name: r.name, email: r.email, totp_enabled: r.totp_enabled },
     business: { id: r.business_id, name: r.business_name, slug: r.slug },
     role: r.role,
     permissions: r.permissions,
   };
 }
 
-export function identityRoutes(app: FastifyInstance) {
+export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
   // Creates a business with its owner, default roles, main location and chart of accounts.
   app.post('/api/v1/auth/signup', {
     config: { auth: 'public' },
@@ -71,7 +74,7 @@ export function identityRoutes(app: FastifyInstance) {
     const b = req.body as { email: string; password: string; shop?: string };
     rateLimit(`login-ip:${req.ip}`, 30, 900_000);
     rateLimit(`login:${b.email.toLowerCase()}`, 10, 900_000);
-    const { rows: [user] } = await pool.query('SELECT id, password_hash FROM users WHERE lower(email) = lower($1)', [b.email]);
+    const { rows: [user] } = await pool.query('SELECT id, password_hash, totp_enabled_at FROM users WHERE lower(email) = lower($1)', [b.email]);
     const ok = await verifyPassword(b.password, user?.password_hash ?? await dummyHash);
     if (!user || !ok) throw new AppError(401, 'INVALID_CREDENTIALS', 'Wrong email or password');
 
@@ -84,9 +87,91 @@ export function identityRoutes(app: FastifyInstance) {
       throw new AppError(409, 'CHOOSE_SHOP', 'Pick which shop to sign in to', { shops: shops.map(s => ({ slug: s.slug, name: s.name })) });
     }
     const businessId = pick[0].id as string;
+    if (user.totp_enabled_at) {
+      // Password was right; the session starts only after the authenticator code (POST /auth/totp).
+      const ticket = newToken();
+      await pool.query(
+        `INSERT INTO auth_tickets (kind, user_id, business_id, token_hash, expires_at) VALUES ('totp_login', $1, $2, $3, now() + interval '5 minutes')`,
+        [user.id, businessId, sha256(ticket)]);
+      return { totp_required: true, ticket };
+    }
     await tx(businessId, c => audit(c, { businessId, userId: user.id, action: 'auth.login', ip: req.ip }));
     await startSession(req, reply, 'staff', businessId, user.id);
     return me(businessId, user.id);
+  });
+
+  app.post('/api/v1/auth/totp', {
+    config: { auth: 'public' },
+    schema: { body: S.obj({ ticket: S.str(20, 100), code: S.str(6, 6, '^\\d{6}$') }, ['ticket', 'code']) },
+  }, async (req, reply) => {
+    rateLimit(`totp-ip:${req.ip}`, 20, 900_000);
+    const b = req.body as { ticket: string; code: string };
+    const { rows: [t] } = await pool.query(
+      `UPDATE auth_tickets SET attempts = attempts + 1
+       WHERE token_hash = $1 AND kind = 'totp_login' AND used_at IS NULL AND expires_at > now() AND attempts < 5
+       RETURNING id, user_id, business_id`, [sha256(b.ticket)]);
+    if (!t) throw new AppError(401, 'TICKET_INVALID', 'Sign in again');
+    const { rows: [u] } = await pool.query('SELECT totp_secret_enc FROM users WHERE id = $1', [t.user_id]);
+    if (!totpValid(decrypt(u.totp_secret_enc), b.code)) throw new AppError(401, 'WRONG_CODE', 'Wrong code');
+    await pool.query('UPDATE auth_tickets SET used_at = now() WHERE id = $1', [t.id]);
+    await tx(t.business_id, c => audit(c, { businessId: t.business_id, userId: t.user_id, action: 'auth.login', data: { totp: true }, ip: req.ip }));
+    await startSession(req, reply, 'staff', t.business_id, t.user_id);
+    return me(t.business_id, t.user_id);
+  });
+
+  // 2FA step 1: a new secret for the authenticator app (show otpauth_url as a QR code).
+  app.post('/api/v1/me/totp/setup', { config: { auth: 'staff' } }, async req => {
+    const a = staff(req);
+    const secret = toBase32(randomBytes(20));
+    const { rows: [u] } = await pool.query(
+      'UPDATE users SET totp_secret_enc = $2 WHERE id = $1 AND totp_enabled_at IS NULL RETURNING email', [a.userId, encrypt(secret)]);
+    if (!u) throw new AppError(409, 'TOTP_ALREADY_ON', 'Two-factor authentication is already on');
+    return { secret, otpauth_url: `otpauth://totp/RetailOS:${encodeURIComponent(u.email)}?secret=${secret}&issuer=RetailOS` };
+  });
+
+  // 2FA step 2: prove the app works by entering a code; from now on login asks for it.
+  app.post('/api/v1/me/totp/enable', {
+    config: { auth: 'staff' },
+    schema: { body: S.obj({ code: S.str(6, 6, '^\\d{6}$') }, ['code']) },
+  }, async (req, reply) => {
+    const a = staff(req);
+    const { rows: [u] } = await pool.query('SELECT totp_secret_enc, totp_enabled_at FROM users WHERE id = $1', [a.userId]);
+    if (!u.totp_secret_enc || u.totp_enabled_at) throw new AppError(409, 'TOTP_NOT_PENDING', 'Start two-factor setup first');
+    if (!totpValid(decrypt(u.totp_secret_enc), (req.body as { code: string }).code)) throw new AppError(400, 'WRONG_CODE', 'Wrong code');
+    await pool.query('UPDATE users SET totp_enabled_at = now() WHERE id = $1', [a.userId]);
+    await tx(a.businessId, c => audit(c, { businessId: a.businessId, userId: a.userId, action: 'auth.totp_enabled', ip: req.ip }));
+    return reply.code(204).send();
+  });
+
+  app.post('/api/v1/auth/password/forgot', { config: { auth: 'public' }, schema: { body: S.obj({ email: S.email }, ['email']) } }, async (req, reply) => {
+    const email = (req.body as { email: string }).email;
+    rateLimit(`forgot-ip:${req.ip}`, 5, 3_600_000);
+    rateLimit(`forgot:${email.toLowerCase()}`, 3, 3_600_000);
+    const { rows: [u] } = await pool.query('SELECT id, email FROM users WHERE lower(email) = lower($1)', [email]);
+    if (u) {
+      const token = newToken();
+      await pool.query(
+        `INSERT INTO auth_tickets (kind, user_id, token_hash, expires_at) VALUES ('password_reset', $1, $2, now() + interval '15 minutes')`,
+        [u.id, sha256(token)]);
+      await ctx.sendEmail(u.email, 'Reset your password', `Open this link within 15 minutes:\n${config.appBaseUrl}/reset-password#token=${token}`);
+    }
+    return reply.code(204).send(); // same answer whether or not the email exists
+  });
+
+  app.post('/api/v1/auth/password/reset', {
+    config: { auth: 'public' },
+    schema: { body: S.obj({ token: S.str(20, 100), password }, ['token', 'password']) },
+  }, async (req, reply) => {
+    rateLimit(`reset-ip:${req.ip}`, 10, 900_000);
+    const b = req.body as { token: string; password: string };
+    const hash = await hashPassword(b.password);
+    const { rows: [t] } = await pool.query(
+      `UPDATE auth_tickets SET used_at = now() WHERE token_hash = $1 AND kind = 'password_reset' AND used_at IS NULL AND expires_at > now()
+       RETURNING user_id`, [sha256(b.token)]);
+    if (!t) throw new AppError(400, 'TOKEN_INVALID', 'This reset link is invalid, used or expired');
+    await pool.query('UPDATE users SET password_hash = $2 WHERE id = $1', [t.user_id, hash]);
+    await pool.query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [t.user_id]);
+    return reply.code(204).send();
   });
 
   app.post('/api/v1/auth/logout', { config: { auth: 'staff' } }, async (req, reply) => {

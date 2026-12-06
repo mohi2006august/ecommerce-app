@@ -1,6 +1,6 @@
 // The posting core: every stock change and every rupee goes through here, inside the caller's
 // transaction. See docs/ACCOUNTING.md and docs/INVENTORY.md.
-import type { Db } from './db.ts';
+import { todayIST, type Db } from './db.ts';
 import { AppError, notFound } from './http.ts';
 
 // Default chart of accounts (docs/ACCOUNTING.md §2): [code, name, type, system]
@@ -26,8 +26,15 @@ const DEFAULT_ACCOUNTS: [string, string, string, boolean][] = [
 ];
 
 export const ACC = {
-  razorpayClearing: '1250', inventory: '1400', customerAdvances: '2300', openingEquity: '3300', shrinkage: '5150',
+  cash: '1100', pettyCash: '1110', bank: '1200', razorpayClearing: '1250', cardClearing: '1260', receivable: '1300',
+  inventory: '1400', gstInCgst: '1500', gstInSgst: '1501', gstInIgst: '1502', payable: '2100',
+  gstOutCgst: '2200', gstOutSgst: '2201', gstOutIgst: '2202', customerAdvances: '2300',
+  capital: '3100', drawings: '3200', openingEquity: '3300', sales: '4100', salesReturns: '4110', rounding: '4950',
+  cogs: '5100', shrinkage: '5150', gatewayFees: '5300', misc: '5900', cashShortOver: '5950',
 };
+
+/** Sub-ledger and tax accounts: only system documents may post to them, never manual journals. */
+export const CONTROL_ACCOUNTS = new Set(['1250', '1260', '1300', '1400', '1500', '1501', '1502', '2100', '2200', '2201', '2202', '2210', '2300', '3900']);
 
 export async function seedAccounts(c: Db, businessId: string) {
   await c.query(
@@ -40,17 +47,26 @@ export type Line = { account: string; debit?: number; credit?: number; partyId?:
 
 /** Posts one balanced journal entry. The database also refuses unbalanced entries at commit. */
 export async function postJournal(c: Db, e: {
-  businessId: string; sourceType: string; sourceId: string; narration: string; userId?: string | null; lines: Line[];
+  businessId: string; sourceType: string; sourceId: string; narration: string; userId?: string | null; lines: Line[]; date?: string;
 }) {
-  const lines = e.lines.map(l => ({ code: l.account, party_id: l.partyId ?? null, debit: l.debit ?? 0, credit: l.credit ?? 0 }));
+  // Zero lines are dropped; a debit and credit on the same account are netted by the reports anyway.
+  const lines = e.lines.map(l => ({ code: l.account, party_id: l.partyId ?? null, debit: l.debit ?? 0, credit: l.credit ?? 0 }))
+    .filter(l => l.debit !== 0 || l.credit !== 0);
   const sum = (k: 'debit' | 'credit') => lines.reduce((s, l) => s + l[k], 0);
   const badLine = lines.some(l => !Number.isSafeInteger(l.debit) || !Number.isSafeInteger(l.credit)
     || l.debit < 0 || l.credit < 0 || (l.debit > 0) === (l.credit > 0));
-  if (lines.length < 2 || badLine || sum('debit') !== sum('credit')) throw new Error(`Invalid journal for ${e.sourceType} ${e.sourceId}`);
+  if (lines.length < 2 || badLine || sum('debit') !== sum('credit')) {
+    throw new Error(`Invalid journal for ${e.sourceType} ${e.sourceId}: ${JSON.stringify(lines)}`);
+  }
 
+  const date = e.date ?? todayIST();
+  const { rows: [b] } = await c.query('SELECT locked_until FROM businesses WHERE id = $1', [e.businessId]);
+  if (b?.locked_until && date <= b.locked_until) {
+    throw new AppError(409, 'PERIOD_LOCKED', `The books are locked up to ${b.locked_until}`);
+  }
   const { rows: [entry] } = await c.query(
-    'INSERT INTO journal_entries (business_id, source_type, source_id, narration, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-    [e.businessId, e.sourceType, e.sourceId, e.narration, e.userId ?? null]);
+    'INSERT INTO journal_entries (business_id, entry_date, source_type, source_id, narration, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+    [e.businessId, date, e.sourceType, e.sourceId, e.narration, e.userId ?? null]);
   const r = await c.query(
     `INSERT INTO journal_lines (entry_id, business_id, account_id, party_id, debit_paise, credit_paise)
      SELECT $1, $2, a.id, l.party_id, l.debit, l.credit
@@ -64,9 +80,9 @@ export async function postJournal(c: Db, e: {
 /** Posted entries are never edited; a mistake is undone with a mirror entry. */
 export async function reverseJournal(c: Db, entryId: string, narration: string, userId?: string | null) {
   const { rows: [entry] } = await c.query(
-    `INSERT INTO journal_entries (business_id, source_type, source_id, narration, reversal_of, created_by)
-     SELECT business_id, source_type, source_id, $2, id, $3 FROM journal_entries WHERE id = $1 RETURNING id`,
-    [entryId, narration, userId ?? null]);
+    `INSERT INTO journal_entries (business_id, entry_date, source_type, source_id, narration, reversal_of, created_by)
+     SELECT business_id, $4, source_type, source_id, $2, id, $3 FROM journal_entries WHERE id = $1 RETURNING id`,
+    [entryId, narration, userId ?? null, todayIST()]);
   await c.query(
     `INSERT INTO journal_lines (entry_id, business_id, account_id, party_id, debit_paise, credit_paise)
      SELECT $1, business_id, account_id, party_id, credit_paise, debit_paise FROM journal_lines WHERE entry_id = $2`,
@@ -75,12 +91,13 @@ export async function reverseJournal(c: Db, entryId: string, narration: string, 
 }
 
 /**
- * Records one stock movement and updates the cached level. Receipts with a cost recompute the
- * weighted average cost. Returns the movement's value in paise for the journal.
+ * Records one stock movement and updates the cached level. A movement with a cost (receipts, and
+ * reversals of receipts) recomputes the weighted average; others move at the current average.
+ * Returns the movement's value in paise for the journal.
  */
 export async function moveStock(c: Db, m: {
   businessId: string; variantId: string; locationId: string; qty: string; type: string;
-  unitCostPaise?: number | null; refType: string; refId: string; reason?: string; userId?: string | null; allowNegative?: boolean;
+  unitCostPaise?: number | string | null; refType: string; refId: string; reason?: string; userId?: string | null; allowNegative?: boolean;
 }) {
   // Foreign keys skip row-level security, so confirm the variant belongs to this business.
   const { rowCount } = await c.query('SELECT 1 FROM product_variants WHERE id = $1', [m.variantId]);
@@ -91,8 +108,9 @@ export async function moveStock(c: Db, m: {
     `UPDATE stock_levels SET
        on_hand = on_hand + $3::numeric,
        avg_cost_paise = CASE
-         WHEN $4::numeric IS NULL OR $3::numeric < 0 THEN avg_cost_paise
-         WHEN on_hand <= 0 THEN $4::numeric
+         WHEN $4::numeric IS NULL THEN avg_cost_paise
+         WHEN $3::numeric > 0 AND on_hand <= 0 THEN $4::numeric
+         WHEN on_hand + $3::numeric <= 0 THEN avg_cost_paise
          ELSE round((on_hand * avg_cost_paise + $3::numeric * $4::numeric) / (on_hand + $3::numeric), 4) END
      WHERE variant_id = $1 AND location_id = $2
        AND ($5::boolean OR $3::numeric > 0 OR on_hand + $3::numeric >= reserved)
@@ -104,7 +122,10 @@ export async function moveStock(c: Db, m: {
     `INSERT INTO stock_movements (business_id, variant_id, location_id, qty, type, unit_cost_paise, ref_type, ref_id, reason, created_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [m.businessId, m.variantId, m.locationId, m.qty, m.type, lvl.unit_cost, m.refType, m.refId, m.reason ?? null, m.userId ?? null]);
-  return { onHand: lvl.on_hand as string, avgCostPaise: lvl.avg_cost_paise as string, valuePaise: lvl.value_paise as number };
+  return {
+    onHand: lvl.on_hand as string, avgCostPaise: lvl.avg_cost_paise as string,
+    unitCostPaise: lvl.unit_cost as string, valuePaise: lvl.value_paise as number,
+  };
 }
 
 /** Holds stock for an online order; fails rather than oversell. */

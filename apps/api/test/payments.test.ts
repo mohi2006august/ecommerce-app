@@ -201,6 +201,40 @@ test('a refund Razorpay rejects is recorded as failed and can be retried', async
   assert.ok(await balanced(owner.businessId));
 });
 
+test('packing invoices the order from the advance; a return refunds part of it through Razorpay', async () => {
+  const cust = await customerLogin(app, otps, owner.slug);
+  const order = (await checkout(cust.cookie, 2)).json();
+  await webhook(app, captured(razorpay.pay(order.razorpay_order_id)));
+  const before = await stockOf();
+  const staffApi = (url: string, payload?: object) => app.inject({ method: 'POST', url, headers: { cookie: owner.cookie }, payload });
+
+  const packed = await staffApi(`/api/v1/orders/${order.order_id}/pack`);
+  assert.equal(packed.statusCode, 200, packed.body);
+  assert.equal(packed.json().status, 'packed');
+  assert.match(packed.json().invoice_number, /^WEB\/\d{4}\/\d{6}$/);
+  const after = await stockOf();
+  assert.equal(Number(after.on_hand), Number(before.on_hand) - 2);
+  assert.equal(Number(after.reserved), Number(before.reserved) - 2);
+  assert.equal((await staffApi(`/api/v1/orders/${order.order_id}/cancel`, { reason: 'too late' })).json().code, 'ORDER_NOT_CANCELLABLE');
+  assert.equal((await staffApi(`/api/v1/orders/${order.order_id}/ready`)).json().status, 'ready_for_pickup');
+  assert.equal((await staffApi(`/api/v1/orders/${order.order_id}/complete`)).json().status, 'collected');
+
+  const invoice = (await app.inject({ url: `/api/v1/invoices/${packed.json().invoice_id}`, headers: { cookie: owner.cookie } })).json();
+  assert.equal(invoice.total_paise, 100000);
+  const refundsBefore = razorpay.refunds.length;
+  const ret = await app.inject({
+    method: 'POST', url: '/api/v1/credit-notes', headers: { cookie: owner.cookie, 'idempotency-key': `ret-${uid()}` },
+    payload: { invoice_id: invoice.id, lines: [{ invoice_line_id: invoice.lines[0].id, qty: '1', restock: true }], reason: 'wrong size', refund_method: 'original' },
+  });
+  assert.equal(ret.statusCode, 201, ret.body);
+  assert.ok(ret.json().refund.refund_id);
+  assert.equal(razorpay.refunds.length, refundsBefore + 1);
+  assert.equal(razorpay.refunds.at(-1)!.amount, 50000, 'partial refund for one of two');
+  const mine = (await app.inject({ url: `/store/v1/${owner.slug}/orders/${order.order_id}`, headers: { cookie: cust.cookie } })).json();
+  assert.equal(mine.status, 'collected', 'not fully returned yet');
+  assert.ok(await balanced(owner.businessId));
+});
+
 test('the public catalog shows stock status but not costs', async () => {
   const res = await app.inject({ url: `/store/v1/${owner.slug}/products` });
   const v = res.json().products[0].variants[0];

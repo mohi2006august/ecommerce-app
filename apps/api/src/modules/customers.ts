@@ -11,12 +11,6 @@ const phone = S.str(10, 13, '^(\\+91)?[6-9]\\d{9}$'); // Indian mobile numbers
 const normalise = (p: string) => `+91${p.slice(-10)}`;
 const codeHash = (phone: string, code: string) => hmac(config.sessionSecret, `${phone}:${code}`);
 
-export async function devOtpSender(phone: string, code: string) {
-  // shortcut: no SMS provider yet; plug one in here before going live
-  if (config.production) throw new AppError(503, 'SMS_UNAVAILABLE', 'SMS sending is not configured');
-  console.log(`[dev] OTP for ${phone}: ${code}`);
-}
-
 export function customerRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/store/v1/:shop/auth/otp/request', {
     config: { auth: 'public' },

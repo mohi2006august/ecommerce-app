@@ -1,7 +1,19 @@
 # API design
 
-One JSON API serves the POS, back office and storefront. This doc is the design. Once code
-exists, the generated OpenAPI spec (`/api/docs`) is the source of truth.
+One JSON API serves the POS, back office and storefront. This doc is the design. The routes in
+`apps/api/src/modules/*.ts` are the source of truth (there's no generated OpenAPI spec yet).
+
+> **Where the built API differs from this design**
+> - Counters and devices: `POST /counters`, `POST /counters/{id}/register-device` (sets the device
+>   cookie), `GET /device`, `POST /me/pin`; shift cash in/out is `POST /cash-sessions/{id}/movements`.
+> - Party payments (customer dues, supplier payments): `POST /parties/{id}/payments`.
+> - Accounting: `POST /accounting/opening-balances`, `POST /period-lock`, `POST /settlements/sync`.
+> - Scan lookup: `GET /variants/lookup?code=` (barcode or SKU). Bulk import takes JSON rows at
+>   `POST /products/bulk`; the frontend parses CSV/Excel and renders labels and receipts.
+> - Reports: `/reports/{trial-balance, pnl, balance-sheet, ledger, ageing, sales, profit-by-item,
+>   stock-valuation, gst, exceptions}`, with `?format=csv` on the tabular ones.
+> - Not built yet: the SSE `/events` stream (the POS polls `GET /pos/upi-qr/{id}`), invoice PDFs and
+>   `/send`, delivery quotes, and customer-initiated return requests (staff create returns).
 
 ---
 
