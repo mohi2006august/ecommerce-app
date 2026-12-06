@@ -1,0 +1,27 @@
+{
+  "name": "@retail/api",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.7"
+  },
+  "scripts": {
+    "db": "node scripts/db.ts",
+    "db:stop": "node scripts/db.ts stop",
+    "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "dev": "node --env-file-if-exists=.env scripts/migrate.ts && node --env-file-if-exists=.env --watch src/server.ts",
+    "start": "node src/server.ts",
+    "test": "node scripts/test.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "fastify": "^5.12.8",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "18.7.0-beta.19",
+    "typescript": "^7.0.2"
+  }
+}

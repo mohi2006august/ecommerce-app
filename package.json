@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "scripts": {
+    "db": "pnpm --filter @retail/api db",
+    "db:stop": "pnpm --filter @retail/api db:stop",
+    "dev": "pnpm --filter @retail/api dev",
+    "test": "pnpm --filter @retail/api test",
+    "typecheck": "pnpm --filter @retail/api typecheck"
+  }
+}
