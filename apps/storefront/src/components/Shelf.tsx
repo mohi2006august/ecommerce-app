@@ -9,7 +9,8 @@ import { catalog, shop, useStore } from '../lib/store';
 import { Box3D } from './Box3D';
 import { SearchIcon } from './icons';
 
-export function Shelf({ onWalk }: { onWalk?: () => void }) {
+/** embedded: at the end of the front page, in the showpiece's place (no WebGL, or the list was chosen). */
+export function Shelf({ onWalk, embedded = false }: { onWalk?: () => void; embedded?: boolean }) {
   const s = useStore(shop);
   const products = useStore(catalog);
   const path = usePath();
@@ -34,10 +35,16 @@ export function Shelf({ onWalk }: { onWalk?: () => void }) {
   }, [shelfEl]);
 
   return (
-    <main className="page">
+    <main className={embedded ? 'page shelf-embedded' : 'page'}>
       <header className="head">
-        <motion.h1 className="title" style={{ scale: titleScale }}>{s?.name}</motion.h1>
-        <p className="lede">{s?.info?.tagline || 'Order online, pick up at the counter.'} <button className="link" onClick={() => navigate('/about')}>About the shop</button></p>
+        {embedded ? <>
+          <p className="kicker">Below the fold</p>
+          <h2 className="title">The Showpiece of the Day</h2>
+          <p className="lede">Every piece in the shop, on the shelf. Tap one to lift it off.</p>
+        </> : <>
+          <motion.h1 className="title" style={{ scale: titleScale }}>{s?.name}</motion.h1>
+          <p className="lede">{s?.info?.tagline || 'Order online, pick up at the counter.'} <button className="link" onClick={() => navigate('/about')}>About the shop</button></p>
+        </>}
         <div className="toolbar">
           <label className="search">
             <SearchIcon />

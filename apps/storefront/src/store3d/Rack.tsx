@@ -66,12 +66,16 @@ export function itemFor(product: Product, index: number, art: GarmentArt | null)
   return { product, index, kind, art, w, h, centerY: top - h / 2, offX: (0.5 - fit.neckX) * w, reach: clamp(fit.reach * w - 0.03, 0.1, 0.26), drop };
 }
 
-/** Shared between the pieces each frame: where the rail is, how fast it moves, how far into the intro you are. */
-export type RailState = { off: number; vel: number; acc: number; intro: number };
+/**
+ * Shared between the pieces each frame: where the rail is, how fast it moves, how far into the intro you
+ * are, and how squarely a garment sits under the spotlight (1 = right in the middle, 0 = halfway between two).
+ */
+export type RailState = { off: number; vel: number; acc: number; intro: number; centred: number };
 
+/** origin: where the showpiece starts on the page; its scroll counts from there. */
 export type RackProps = {
   items: Item[]; brand: string; heroPx: number; itemPx: number; wide: boolean;
-  rail: RefObject<RailState>; held: number | null;
+  rail: RefObject<RailState>; held: number | null; origin: RefObject<number>;
   hold: MotionValue<number>; spin: MotionValue<number>; tilt: MotionValue<number>;
   drop: MotionValue<number>; bagRise: MotionValue<number>; bagAway: MotionValue<number>; squash: MotionValue<number>;
   restock: RefObject<{ i: number; at: number } | null>;
@@ -114,7 +118,9 @@ function Lights({ rail }: { rail: RefObject<RailState> }) {
     if (hemi.current) hemi.current.intensity = 0.1 + 0.4 * e;
     if (key.current) key.current.intensity = 0.06 + 0.49 * e;
     if (fill.current) fill.current.intensity = 0.03 + 0.17 * e;
-    spot.intensity = 9 + 25 * e; // a low pool of light at night, the full showroom spotlight by day
+    // A low pool of light at night, the full showroom spotlight by day, brightest when a garment is
+    // right under it.
+    spot.intensity = (9 + 25 * e) * (0.8 + 0.2 * rail.current!.centred);
     scene.environmentIntensity = 0.05 + 0.23 * e;
     if (scene.background instanceof THREE.Color) scene.background.lerpColors(NIGHT, DAY, e);
     if (scene.fog) scene.fog.color.lerpColors(NIGHT, DAY, e);
@@ -149,9 +155,10 @@ function Lights({ rail }: { rail: RefObject<RailState> }) {
  * the showpiece; after that, scrolling moves the rail. The rail follows the scroll through a short
  * smoothing, so even a mouse wheel's steps become real acceleration for the garments to swing with.
  */
-function Driver({ heroPx, itemPx, items, wide, rail }: RackProps) {
+function Driver({ heroPx, itemPx, items, wide, rail, origin }: RackProps) {
   // With a mouse, the view leans a little towards the pointer, as if you moved your head.
   const lean = useRef({ x: 0, y: 0, tx: 0, ty: 0 });
+  const calm = useMemo(() => reducedMotion(), []);
   useEffect(() => {
     if (reducedMotion()) return;
     const move = (e: PointerEvent) => {
@@ -163,7 +170,7 @@ function Driver({ heroPx, itemPx, items, wide, rail }: RackProps) {
     return () => removeEventListener('pointermove', move);
   }, []);
   useFrame(({ camera }, dt) => {
-    const k = Math.max(1 / 240, Math.min(dt, 0.25)), y = window.scrollY, r = rail.current!, ease = 1 - Math.exp(-k / 0.12);
+    const k = Math.max(1 / 240, Math.min(dt, 0.25)), y = window.scrollY - (origin.current ?? 0), r = rail.current!, ease = 1 - Math.exp(-k / 0.12);
     r.intro += (clamp(y / heroPx, 0, 1) - r.intro) * ease; // smoothed too, so a mouse wheel's steps glide
     // The rail arrives during the second half of the opening, so the clothes swing in as the lights come up.
     const arriving = 1 - smooth(clamp((r.intro - 0.1) / 0.7, 0, 1));
@@ -173,6 +180,8 @@ function Driver({ heroPx, itemPx, items, wide, rail }: RackProps) {
     r.acc = clamp((vel - r.vel) / k, -40, 40);
     r.vel = vel;
     r.off = next;
+    const frac = next / SPACING - Math.round(next / SPACING);
+    r.centred = ((1 + Math.cos(frac * 2 * Math.PI)) / 2) * (1 - arriving);
     const l = lean.current, follow = 1 - Math.exp(-k / 0.4);
     l.x += (l.tx - l.x) * follow;
     l.y += (l.ty - l.y) * follow;
@@ -183,8 +192,11 @@ function Driver({ heroPx, itemPx, items, wide, rail }: RackProps) {
     const near = span / (wide ? 0.58 : 0.62) / (2 * tan), nearLook = mid - 0.13 * 2 * near * tan;
     const far = Math.max(wide ? 3.3 : 2.95, near * 1.18), farLook = 1.28;
     const look = nearLook + (farLook - nearLook) * e;
-    camera.position.set(l.x * 0.12, look + 0.06 - l.y * 0.05, near + (far - near) * e);
-    camera.lookAt(gyroY.get() * 0.02, look - gyroX.get() * 0.02, 0);
+    // Every step of the scroll moves the view, not only the rail: as a garment arrives under the
+    // spotlight the camera eases in on it, and between two it drifts sideways, as if you walked along.
+    const centred = r.centred, between = Math.sin(r.off * Math.PI) * (calm ? 0 : 1);
+    camera.position.set(l.x * 0.12 + between * 0.07 * e, look + 0.06 - l.y * 0.05, near + (far - near) * e - centred * 0.16 * e);
+    camera.lookAt(gyroY.get() * 0.02 + between * 0.03 * e, look - gyroX.get() * 0.02, 0);
   });
   return null;
 }
@@ -493,8 +505,8 @@ function ShoppingBag({ brand, rise, away, squash }: { brand: string; rise: Motio
   const ref = useRef<THREE.Group>(null);
   const size = useThree(s => s.size);
   // The shop's name is printed in the heading font: wait for it, or the bag would keep a fallback.
-  const [font, setFont] = useState(() => document.fonts.check(`800 64px ${DISPLAY_FONT}`));
-  useEffect(() => { if (!font) document.fonts.load(`800 64px ${DISPLAY_FONT}`).then(() => setFont(true), () => {}); }, [font]);
+  const [font, setFont] = useState(() => document.fonts.check(`700 64px ${DISPLAY_FONT}`));
+  useEffect(() => { if (!font) document.fonts.load(`700 64px ${DISPLAY_FONT}`).then(() => setFont(true), () => {}); }, [font]);
   const m = useMemo(() => {
     const kraft = new THREE.MeshStandardMaterial({ color: '#c49a68', roughness: 0.85 });
     const inside = new THREE.MeshStandardMaterial({ color: '#8c6a45', roughness: 0.9 });

@@ -1,10 +1,12 @@
-// One screen at a time (store, orders, policies) under a floating dock. The store is a 3D shop you walk
-// through; phones without WebGL, or people who prefer it, get the same products as a list.
+// One screen at a time (store, looks, orders, policies) under a floating dock. The store is the shop's
+// daily paper; at its end, the Showpiece of the Day, a 3D rail you walk by scrolling. Phones without
+// WebGL, or people who prefer it, get the same products as a shelf there instead.
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { About } from './components/About';
 import { BagSheet } from './components/Bag';
 import { Dock, FlyLayer } from './components/Dock';
+import { Home } from './components/Home';
 import { Lookbook } from './components/Lookbook';
 import { Orders } from './components/Orders';
 import { Policies } from './components/Policies';
@@ -26,7 +28,12 @@ export function App() {
   const { toast } = useStore(ui);
   const [failed, setFailed] = useState('');
   const [view, setView] = useState<'3d' | 'list'>(() => (webgl && localStorage.getItem('view') !== 'list' ? '3d' : 'list'));
-  const choose = (v: '3d' | 'list') => { localStorage.setItem('view', v); setView(v); };
+  /** Switching between the rail and the shelf keeps you at the end of the paper, where they live. */
+  const choose = (v: '3d' | 'list') => {
+    localStorage.setItem('view', v);
+    setView(v);
+    requestAnimationFrame(() => document.getElementById('showpiece')?.scrollIntoView());
+  };
 
   const load = () => { setFailed(''); loadShop().catch(e => setFailed(e.message)); };
   useEffect(() => { load(); loadMe(); }, []);
@@ -34,13 +41,22 @@ export function App() {
 
   const page = path === '/orders' ? 'orders' : path === '/policies' ? 'policies' : path === '/about' ? 'about' : path === '/lookbook' ? 'lookbook' : 'shelf';
   /** From the lookbook: into the 3D store (when the phone can show it) holding that look. */
-  const openOnRail = (slug: string) => { if (webgl) choose('3d'); navigate(`/p/${encodeURIComponent(slug)}`); };
+  const openOnRail = (slug: string) => { if (webgl) { localStorage.setItem('view', '3d'); setView('3d'); } navigate(`/p/${encodeURIComponent(slug)}`); };
+  // /p/<slug>: a garment in your hand on the rail (or lifted off the shelf); /item/<slug>: a product
+  // opened from the paper, on its own page over it.
   const slug = path.startsWith('/p/') ? decodeURIComponent(path.slice(3)) : null;
+  const item = path.startsWith('/item/') ? decodeURIComponent(path.slice(6)) : null;
   const list = view === 'list';
-  const product = list && slug ? products?.find(p => p.slug === slug) : undefined;
-  useEffect(() => { if (list && slug && products && !product) navigate('/', { replace: true }); }, [list, slug, products, product]);
-  useEffect(() => { if (!slug) scrollTo(0, 0); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wanted = item ?? (list ? slug : null);
+  const product = wanted ? products?.find(p => p.slug === wanted) : undefined;
+  useEffect(() => { if (wanted && products && !product) navigate('/', { replace: true }); }, [wanted, products, product]);
+  useEffect(() => { if (!slug && !item) scrollTo(0, 0); }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const finale = list ? <Shelf embedded onWalk={webgl ? () => choose('3d') : undefined} /> : (
+    <Suspense fallback={<div className="s3-loading"><p>The Showpiece of the Day</p><span /></div>}>
+      <Store3D onListView={() => choose('list')} />
+    </Suspense>
+  );
   const storeFront = failed && !products ? (
     <main className="page">
       <div className="empty">
@@ -48,16 +64,12 @@ export function App() {
         <motion.button className="btn quiet" style={{ marginTop: 14 }} whileTap={{ scale: 0.97 }} onClick={load}>Try again</motion.button>
       </div>
     </main>
-  ) : list ? <Shelf onWalk={webgl ? () => choose('3d') : undefined} /> : (
-    <Suspense fallback={<div className="s3-loading"><p>{s?.name ?? 'Opening the store'}</p><span /></div>}>
-      <Store3D onListView={() => choose('list')} />
-    </Suspense>
-  );
+  ) : <Home finale={finale} />;
 
   return (
     <MotionConfig reducedMotion="user">
       <AnimatePresence mode="popLayout" initial={false}>
-        <motion.div key={page === 'shelf' ? view : page} className="app" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={quick}>
+        <motion.div key={page} className="app" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={quick}>
           {page === 'orders' ? <Orders /> : page === 'policies' ? <Policies /> : page === 'about' ? <About /> : page === 'lookbook' ? <Lookbook onOpen={openOnRail} /> : storeFront}
         </motion.div>
       </AnimatePresence>
