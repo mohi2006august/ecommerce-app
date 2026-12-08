@@ -10,13 +10,15 @@ import { createPortal } from 'react-dom';
 import { SearchIcon } from '../components/icons';
 import type { Product } from '../lib/api';
 import { look, priceRange, railProducts } from '../lib/look';
+import { chapterFor, TODAY, walkingOrder } from '../lib/story';
+import { Sticker, Ticker, Wordmark } from '../components/Loud';
 import type { Line } from '../components/Look';
 import { flick, haptic, project, quick, reducedMotion, spring } from '../lib/motion';
 import { back, navigate, usePath } from '../lib/router';
 import { bagActions, catalog, shop, ui, useStore } from '../lib/store';
 import { garmentArt, type GarmentArt } from './garment';
 import { PickPanel } from './PickPanel';
-import { FOV, itemFor, Rack, type RailState } from './Rack';
+import { ENTER, FOV, itemFor, Rack, type RailState } from './Rack';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -26,7 +28,8 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   const s = useStore(shop);
   const products = useStore(catalog);
   // The rail: whole looks (their pieces are bought from the look); everything is still in the finder.
-  const list = useMemo(() => railProducts(products ?? []), [products]);
+  // Today's looks open the rail; everything else follows by category.
+  const { order: list, today } = useMemo(() => walkingOrder(railProducts(products ?? [])), [products]);
   /** Where a product hangs: its own place, or the first look it's part of. */
   const indexOf = (id: string) => { const i = list.findIndex(p => p.id === id); return i >= 0 ? i : list.findIndex(p => p.look.includes(id)); };
   const path = usePath();
@@ -50,7 +53,7 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   }, [list]);
   const items = useMemo(() => list.map((p, i) => itemFor(p, i, arts.get(p.id) ?? null)), [list, arts]);
 
-  const rail = useRef<RailState>({ off: 0, vel: 0, acc: 0, intro: 0 });
+  const rail = useRef<RailState>({ off: -ENTER, vel: 0, acc: 0, intro: 0 }); // the lane starts empty
   const restock = useRef<{ i: number; at: number } | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const hold = useMotionValue(0), spin = useMotionValue(0), tilt = useMotionValue(0);
@@ -64,9 +67,15 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   const lastMoved = useRef(false);
   const turn = useRef<Turn | null>(null);
 
-  const { scrollY } = useScroll();
+  const { scrollY, scrollYProgress } = useScroll();
   const introFade = useTransform(scrollY, [0, heroPx * 0.5], [1, 0]);
-  const labelFade = useTransform(scrollY, [heroPx * 0.5, heroPx * 0.9], [0, 1]);
+  const labelFade = useTransform(scrollY, [heroPx * 0.72, heroPx * 0.98], [0, 1]); // once the clothes have arrived
+  const squeeze = useTransform(scrollY, [0, heroPx * 0.45], [0, 1]); // the wordmark thins as you set off
+  const looks = list.length, pieces = Math.max(0, (products?.length ?? 0) - list.length);
+  const categories = useMemo(() => [...new Set(list.slice(today).map(p => p.category))], [list, today]);
+  const offRail = useMemo(() => { const on = new Set(list.map(p => p.id)); return (products ?? []).filter(p => !on.has(p.id)); }, [products, list]);
+  /** A piece that isn't hung on its own: its page in the list view. */
+  const openPiece = (slug: string) => { onListView(); navigate(`/p/${encodeURIComponent(slug)}`); };
   useMotionValueEvent(scrollY, 'change', y => setFocus(Math.round(clamp((y - heroPx) / itemPx, 0, Math.max(0, list.length - 1)))));
 
   // While a garment is in your hand the page doesn't scroll (the rail stays where it is).
@@ -185,6 +194,9 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   }
 
   const current = list[focus];
+  const isToday = focus < today, now = new Date();
+  const chapter = isToday ? { title: TODAY.title, line: TODAY.line(now) } : chapterFor(current?.category ?? null);
+  const chapterNo = isToday ? String(now.getDate()).padStart(2, '0') : String(categories.indexOf(current?.category ?? null) + 1).padStart(2, '0');
   return (
     <div className="rack" style={{ height }}>
       <div
@@ -215,15 +227,39 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
 
       {held === null && (
         <>
-          <motion.div className="rack-intro" style={{ opacity: introFade }} aria-hidden="true">
-            <p className="rack-kicker">New on the rail</p>
-            <p className="rack-shop">{s?.name}</p>
-            <p className="rack-cue">Scroll to browse <span>↓</span></p>
+          <motion.div className="rack-hero-extras" style={{ opacity: introFade }} aria-hidden="true">
+            <Ticker className="rack-ticker" items={['New on the lane', `${looks} looks`, `${pieces} pieces`, 'Every piece priced on its own', 'Pay online', 'Pick up today']} />
+            <Sticker className="rack-sticker" ring="STYLED ON THE RAIL • SOLD BY THE PIECE • " middle={<><b>{looks}</b>looks</>} />
           </motion.div>
+          <motion.div className="rack-intro" style={{ opacity: introFade }} aria-hidden="true">
+            <p className="rack-kicker">New on the lane</p>
+            <p className="rack-shop">{s?.name && <Wordmark text={s.name} squeeze={squeeze} />}</p>
+            <p className="rack-tagline">{s?.info?.tagline || 'Order online · pick up at the counter'}</p>
+            <p className="rack-cue">Scroll to walk the lane <span>↓</span></p>
+          </motion.div>
+          {current && (
+            <motion.div className="rack-chapter" style={{ opacity: labelFade }} aria-hidden="true">
+              <AnimatePresence mode="popLayout" initial={false}>
+                <motion.div
+                  key={isToday ? 'today' : current.category ?? ''} className="rack-chapter-in"
+                  initial={{ opacity: 0, x: -40, filter: 'blur(6px)' }} animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }} exit={{ opacity: 0, x: 40, filter: 'blur(6px)' }}
+                  transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
+                >
+                  <span className="rack-chapter-no">{chapterNo}</span>
+                  <span className="rack-chapter-title">{chapter.title}</span>
+                  {chapter.line && <span className="rack-chapter-line">{chapter.line}</span>}
+                </motion.div>
+              </AnimatePresence>
+            </motion.div>
+          )}
           {current && (
             <motion.button className="rack-label" style={{ opacity: labelFade }} onClick={() => pick(focus)}>
               <AnimatePresence mode="popLayout" initial={false}>
                 <motion.span key={current.id} className="rack-label-in" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={quick}>
+                  <span className="rack-label-meta">
+                    {isToday && <i>Look of the day</i>}
+                    <span className="num">{String(focus + 1).padStart(2, '0')} / {list.length}</span>
+                  </span>
                   <strong>{current.name}</strong>
                   <span className="num">{priceRange(current)}</span>
                   <em>Tap to pick it up</em>
@@ -238,18 +274,8 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
         {searching && held === null && <Finder products={products ?? []} suggested={list} onPick={goTo} onClose={() => setSearching(false)} />}
       </AnimatePresence>
 
-      <section className="rack-end">
-        <h2>That’s everything on the rail</h2>
-        <p>Pay online, then pick your order up at the counter. Prices include GST.</p>
-        <div className="rack-end-actions">
-          <button className="btn quiet" onClick={() => scrollTo({ top: 0, behavior: 'smooth' })}>Back to the start</button>
-          <button className="btn quiet" onClick={onListView}>See it as a list</button>
-        </div>
-        <p className="rack-end-links">
-          <button className="link" onClick={() => navigate('/about')}>About the shop</button>
-          <button className="link" onClick={() => navigate('/policies')}>Ordering, refunds and privacy</button>
-        </p>
-      </section>
+      {held === null && <motion.div className="rack-progress" style={{ scaleX: scrollYProgress }} aria-hidden="true" />}
+      <MoreOffTheRail pieces={offRail} looks={looks} onPiece={openPiece} onListView={onListView} />
 
       {createPortal(
         <AnimatePresence>
@@ -308,3 +334,53 @@ const ListIcon = () => (
     <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
   </svg>
 );
+
+/**
+ * The end of the rail is not the end of the shop: every piece that isn't hung on its own, in a strip you
+ * can filter by kind, plus the ways on (the lookbook, the full list, round again).
+ */
+function MoreOffTheRail({ pieces, looks, onPiece, onListView }: { pieces: Product[]; looks: number; onPiece: (slug: string) => void; onListView: () => void }) {
+  const [kind, setKind] = useState<string | null>(null);
+  const kinds = [...new Set(pieces.map(p => p.category ?? 'More'))];
+  const shown = kind ? pieces.filter(p => (p.category ?? 'More') === kind) : pieces;
+  return (
+    <section className="rack-end more">
+      <p className="kicker">End of the lane · not the end of the shop</p>
+      <h2>{pieces.length ? 'There’s more off the rail' : 'That’s the whole rail'}</h2>
+      <p className="story">
+        {pieces.length ? `${pieces.length} more pieces, sold one by one, besides the ${looks} looks you just walked past.` : `${looks} looks, every piece priced on its own.`}
+        {' '}Pay online, pick up at the counter today.
+      </p>
+      {pieces.length > 0 && <>
+        <div className="more-kinds" role="group" aria-label="Show">
+          <button className="more-kind" aria-pressed={!kind} onClick={() => setKind(null)}>All <b>{pieces.length}</b></button>
+          {kinds.map(k => (
+            <button key={k} className="more-kind" aria-pressed={kind === k} onClick={() => setKind(k)}>
+              {k} <b>{pieces.filter(p => (p.category ?? 'More') === k).length}</b>
+            </button>
+          ))}
+        </div>
+        <ul className="more-strip">
+          {shown.map(p => (
+            <li key={p.id}>
+              <motion.button whileTap={{ scale: 0.97 }} onClick={() => onPiece(p.slug)}>
+                <span className="more-photo" style={p.images[0] ? { backgroundImage: `url(${p.images[0].url})` } : { background: look(p).face }} />
+                <span className="more-name">{p.name}</span>
+                <span className="num more-price">{priceRange(p)}</span>
+              </motion.button>
+            </li>
+          ))}
+        </ul>
+      </>}
+      <div className="rack-end-actions">
+        <button className="btn accent" onClick={() => navigate('/lookbook')}>Open the lookbook</button>
+        <button className="btn quiet" onClick={onListView}>See everything</button>
+        <button className="btn quiet" onClick={() => scrollTo({ top: 0, behavior: 'smooth' })}>Walk it again</button>
+      </div>
+      <p className="rack-end-links">
+        <button className="link" onClick={() => navigate('/about')}>About the shop</button>
+        <button className="link" onClick={() => navigate('/policies')}>Ordering, refunds and privacy</button>
+      </p>
+    </section>
+  );
+}

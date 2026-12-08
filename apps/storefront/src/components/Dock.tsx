@@ -10,6 +10,7 @@ export function Dock({ page }: { page: string }) {
   return (
     <nav className="dock" aria-label="Main">
       <Tab to="/" label="Store" current={page === 'shelf'} icon={<ShelfIcon />} />
+      <Tab to="/lookbook" label="Looks" current={page === 'lookbook'} icon={<LooksIcon />} />
       <Tab to="/orders" label="Orders" current={page === 'orders'} icon={<ReceiptIcon />} />
       <BagButton />
     </nav>
@@ -79,3 +80,9 @@ function FlyingBox({ flight }: { flight: Flight }) {
   }, [flight.id, from, x, y, scale, rotate]);
   return <motion.div className="flight" style={{ x, y, scale, rotate, '--face': flight.face, backgroundImage: flight.image ? `url(${flight.image})` : undefined } as never} />;
 }
+
+const LooksIcon = () => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 5.5c2.5-1 5-1 8 .5v13c-3-1.5-5.5-1.5-8-.5z" /><path d="M20 5.5c-2.5-1-5-1-8 .5v13c3-1.5 5.5-1.5 8-.5z" />
+  </svg>
+);

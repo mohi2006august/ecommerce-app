@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import type { Product } from '../lib/api';
 import { look } from '../lib/look';
 
-const FONT = '"Manrope Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-export const DISPLAY_FONT = '"Fraunces Variable", Georgia, serif';
+const FONT = '"Bricolage Grotesque Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+export const DISPLAY_FONT = '"Bricolage Grotesque Variable", system-ui, sans-serif';
 
 function paper(w: number, h: number) {
   const c = document.createElement('canvas');
@@ -404,7 +404,7 @@ export function bagPrint(name: string) {
   }
   g.fillStyle = '#2b2116';
   g.textAlign = 'center';
-  g.font = `600 ${name.length > 14 ? 50 : 64}px ${DISPLAY_FONT}`;
+  g.font = `800 ${name.length > 14 ? 50 : 64}px ${DISPLAY_FONT}`;
   g.fillText(name.length > 22 ? `${name.slice(0, 21)}…` : name, 256, 300);
   g.fillRect(196, 336, 120, 4);
   g.font = `600 22px ${FONT}`;
