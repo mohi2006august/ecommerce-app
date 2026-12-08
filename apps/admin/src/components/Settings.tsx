@@ -1,6 +1,7 @@
 // Settings: the shop's details (for bills and GST), your counter PIN, two-factor sign-in, and billing
 // counters (registering this browser as a counter turns on cashier PIN switching and manager approvals).
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { renderSVG } from 'uqr';
 import { api, can, type Counter, type Me } from '../lib/api';
 import { Card, Field, Page, Pill, Table, useLoad, useSaving } from '../ui';
 
@@ -105,6 +106,8 @@ function TwoFactor() {
   const [code, setCode] = useState('');
   const [done, setDone] = useState(false);
   const s = useSaving();
+  // Drawn here in the browser: the key never goes to an outside QR service.
+  const qr = useMemo(() => setup && `data:image/svg+xml,${encodeURIComponent(renderSVG(setup.otpauth_url, { border: 2 }))}`, [setup]);
   return (
     <Card title="Two-factor sign-in">
       {done ? <p>✓ On. From now on, signing in asks for a code from your authenticator app.</p> : !setup ? (
@@ -114,9 +117,11 @@ function TwoFactor() {
         </>
       ) : (
         <>
-          <p>In your authenticator app, add an account and enter this key:</p>
-          <div className="link-box"><code>{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></div>
+          <p>Scan this with your authenticator app (Google Authenticator, Microsoft Authenticator or Authy):</p>
+          {qr && <img className="qr" src={qr} width={180} height={180} alt="QR code for your authenticator app" />}
           <p className="muted small">On this phone? <a className="link" href={setup.otpauth_url}>Open it in the authenticator app</a></p>
+          <p className="muted small">Can't scan? Enter this key instead. Keep a copy somewhere safe: it moves your codes to a new phone.</p>
+          <div className="link-box"><code>{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</code></div>
           <div className="toolbar">
             <input className="input short code" inputMode="numeric" maxLength={6} placeholder="Code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} aria-label="Code from the app" />
             <button className="btn primary" disabled={s.busy || code.length !== 6} onClick={async () => { if (await s.run(() => api('/me/totp/enable', { body: { code } }), 'Two-factor sign-in is on')) setDone(true); }}>Confirm</button>
