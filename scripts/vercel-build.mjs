@@ -26,7 +26,7 @@ cpSync('apps/admin/dist', `${out}/static/staff`, { recursive: true });
 const fn = `${out}/functions/api.func`;
 mkdirSync(fn, { recursive: true });
 await build({
-  entryPoints: ['apps/api/src/vercel.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22',
+  entryPoints: ['apps/api/src/vercel.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node24',
   outfile: `${fn}/index.mjs`, external: ['pg-native'], logLevel: 'warning',
   // Always production. (Setting NODE_ENV=production in Vercel's settings would make the install skip
   // the build tools, so it's fixed here instead.)
@@ -37,7 +37,8 @@ await build({
 if (existsSync('apps/api/supabase-ca.crt')) copyFileSync('apps/api/supabase-ca.crt', `${fn}/supabase-ca.crt`);
 else console.warn('apps/api/supabase-ca.crt is missing: the database connection will fail its certificate check');
 writeFileSync(`${fn}/.vc-config.json`, JSON.stringify({
-  runtime: 'nodejs22.x', handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false,
+  runtime: 'nodejs24.x', // as in package.json's engines: passwords use node:crypto's argon2, new in Node 24
+  handler: 'index.mjs', launcherType: 'Nodejs', shouldAddHelpers: false,
   regions: ['bom1'], // Mumbai, next to the Supabase database
   maxDuration: 30,
 }, null, 2));
