@@ -1,17 +1,19 @@
-// The shop as a showroom rail. Plain page scrolling drives it (so phone momentum, the keyboard and screen
-// readers all work): first a showpiece, then the camera steps back and the rail of garments moves past.
-// Tap a garment to take it off the rail, drag to see the back, add it to a paper shopping bag.
+// The Showpiece of the Day: the end of the front page is a showroom rail. Plain page scrolling drives it
+// (so phone momentum, the keyboard and screen readers all work), measured from where the section starts:
+// in the dark the day's title, then the lights come up as the rail glides in, then every scroll moves the
+// garments past the spotlight. Tap a garment to take it off the rail, drag to see the back, add it to a
+// paper shopping bag. A tailor's tape down the side counts the garments; drag it to scrub along the rail.
 import { Canvas } from '@react-three/fiber';
 import {
-  AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent, useScroll, useTransform,
+  AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent, useScroll, useTransform, type MotionValue,
 } from 'motion/react';
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { SearchIcon } from '../components/icons';
 import type { Product } from '../lib/api';
 import { look, priceRange, railProducts } from '../lib/look';
-import { chapterFor, TODAY, walkingOrder } from '../lib/story';
-import { Sticker, Ticker, Wordmark } from '../components/Loud';
+import { chapterFor, edition, TODAY, walkingOrder } from '../lib/story';
+import { Sticker, Wordmark } from '../components/Loud';
 import type { Line } from '../components/Look';
 import { flick, haptic, project, quick, reducedMotion, spring } from '../lib/motion';
 import { back, navigate, usePath } from '../lib/router';
@@ -42,7 +44,35 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   const wide = vp.w >= vp.h;
   const heroPx = vp.h * 0.85, itemPx = vp.h * 0.55;
   const height = heroPx + Math.max(0, list.length - 1) * itemPx + vp.h * 1.4;
-  const scrollFor = (i: number) => heroPx + i * itemPx;
+
+  // Where the showpiece starts on the page: everything scroll-driven below counts from here, and is kept
+  // up to date as the paper above it changes height (fonts and photos arriving, the window resizing).
+  const root = useRef<HTMLDivElement>(null);
+  const originRef = useRef(0);
+  const origin = useMotionValue(0);
+  useLayoutEffect(() => {
+    const measure = () => {
+      if (!root.current) return;
+      const y = root.current.getBoundingClientRect().top + window.scrollY;
+      originRef.current = y;
+      origin.set(y);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(document.body);
+    addEventListener('resize', measure);
+    return () => { ro.disconnect(); removeEventListener('resize', measure); };
+  }, [origin]);
+  const scrollFor = (i: number) => originRef.current + heroPx + i * itemPx;
+  // Draw frames only while the showpiece is on screen, so reading the paper above stays smooth.
+  const [onScreen, setOnScreen] = useState(false);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!root.current) return;
+    const io = new IntersectionObserver(([e]) => { setOnScreen(e.isIntersecting); if (e.isIntersecting) setSeen(true); });
+    io.observe(root.current);
+    return () => io.disconnect();
+  }, []);
 
   // Cut-out garments, as their photos finish loading.
   const [arts, setArts] = useState<Map<string, GarmentArt>>(new Map());
@@ -53,7 +83,7 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   }, [list]);
   const items = useMemo(() => list.map((p, i) => itemFor(p, i, arts.get(p.id) ?? null)), [list, arts]);
 
-  const rail = useRef<RailState>({ off: -ENTER, vel: 0, acc: 0, intro: 0 }); // the lane starts empty
+  const rail = useRef<RailState>({ off: -ENTER, vel: 0, acc: 0, intro: 0, centred: 0 }); // the lane starts empty
   const restock = useRef<{ i: number; at: number } | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const hold = useMotionValue(0), spin = useMotionValue(0), tilt = useMotionValue(0);
@@ -67,16 +97,28 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   const lastMoved = useRef(false);
   const turn = useRef<Turn | null>(null);
 
-  const { scrollY, scrollYProgress } = useScroll();
-  const introFade = useTransform(scrollY, [0, heroPx * 0.5], [1, 0]);
-  const labelFade = useTransform(scrollY, [heroPx * 0.72, heroPx * 0.98], [0, 1]); // once the clothes have arrived
-  const squeeze = useTransform(scrollY, [0, heroPx * 0.45], [0, 1]); // the wordmark thins as you set off
+  const { scrollY } = useScroll();
+  const { scrollYProgress } = useScroll({ target: root, offset: ['start start', 'end end'] });
+  const local = useTransform(() => scrollY.get() - origin.get()); // scroll within the showpiece
+  const introFade = useTransform(local, [heroPx * 0.05, heroPx * 0.5], [1, 0]);
+  const labelFade = useTransform(local, [heroPx * 0.72, heroPx * 0.98], [0, 1]); // once the clothes have arrived
+  const squeeze = useTransform(local, [0, heroPx * 0.45], [0, 1]); // the title thins as you walk in
+  const ed = useMemo(() => edition(), []);
   const looks = list.length, pieces = Math.max(0, (products?.length ?? 0) - list.length);
   const categories = useMemo(() => [...new Set(list.slice(today).map(p => p.category))], [list, today]);
   const offRail = useMemo(() => { const on = new Set(list.map(p => p.id)); return (products ?? []).filter(p => !on.has(p.id)); }, [products, list]);
   /** A piece that isn't hung on its own: its page in the list view. */
   const openPiece = (slug: string) => { onListView(); navigate(`/p/${encodeURIComponent(slug)}`); };
-  useMotionValueEvent(scrollY, 'change', y => setFocus(Math.round(clamp((y - heroPx) / itemPx, 0, Math.max(0, list.length - 1)))));
+  useMotionValueEvent(local, 'change', y => setFocus(Math.round(clamp((y - heroPx) / itemPx, 0, Math.max(0, list.length - 1)))));
+
+  // The paper asked for a garment (its index, a lead story): glide down to it under the spotlight.
+  const { railTo } = useStore(ui);
+  useEffect(() => {
+    if (!railTo || !list.length) return;
+    ui.set(u => ({ ...u, railTo: null })); // handled once, not again when the page comes back
+    const i = indexOf(railTo.id);
+    if (i >= 0) scrollTo({ top: scrollFor(i), behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }, [railTo, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // While a garment is in your hand the page doesn't scroll (the rail stays where it is).
   useEffect(() => {
@@ -198,18 +240,19 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
   const chapter = isToday ? { title: TODAY.title, line: TODAY.line(now) } : chapterFor(current?.category ?? null);
   const chapterNo = isToday ? String(now.getDate()).padStart(2, '0') : String(categories.indexOf(current?.category ?? null) + 1).padStart(2, '0');
   return (
-    <div className="rack" style={{ height }}>
+    <div className="rack" ref={root} style={{ height }} aria-label="The Showpiece of the Day">
+      <div className="rack-stage">
       <div
         ref={wrap} className={`rack-canvas${held !== null ? ' holding' : ''}`} aria-hidden="true"
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
       >
         <Canvas
-          eventSource={wrap as RefObject<HTMLElement>} dpr={[1, 1.6]} gl={{ antialias: true }}
+          eventSource={wrap as RefObject<HTMLElement>} dpr={[1, 1.6]} gl={{ antialias: true }} frameloop={onScreen ? 'always' : 'never'}
           camera={{ fov: FOV, near: 0.05, far: 60, position: [0, 1.27, 1.6] }}
           onPointerMissed={() => { if (held !== null && !bagging && !lastMoved.current) putBack(); }}
         >
           <Rack
-            items={items} brand={s?.name ?? ''} heroPx={heroPx} itemPx={itemPx} wide={wide} rail={rail} held={held}
+            items={items} brand={s?.name ?? ''} heroPx={heroPx} itemPx={itemPx} wide={wide} rail={rail} held={held} origin={originRef}
             hold={hold} spin={spin} tilt={tilt} drop={drop} bagRise={bagRise} bagAway={bagAway} squash={squash}
             restock={restock} onPick={pick}
           />
@@ -218,8 +261,8 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
 
       <motion.header className="s3-top" animate={{ opacity: held !== null ? 0 : 1, y: held !== null ? -12 : 0 }} transition={quick} style={{ pointerEvents: held !== null ? 'none' : 'auto' }}>
         <div className="s3-title">
-          <h1>{s?.name}</h1>
-          <p>{s?.info?.tagline || 'Order online · pick up at the counter'}</p>
+          <h2>The Showpiece of the Day</h2>
+          <p>No. {ed.no} · {looks} looks on the rail</p>
         </div>
         <motion.button className="round glass" whileTap={{ scale: 0.92 }} onClick={() => setSearching(v => !v)} aria-label="Find a product" aria-expanded={searching}><SearchIcon /></motion.button>
         <motion.button className="round glass" whileTap={{ scale: 0.92 }} onClick={onListView} aria-label="Show as a list"><ListIcon /></motion.button>
@@ -228,14 +271,13 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
       {held === null && (
         <>
           <motion.div className="rack-hero-extras" style={{ opacity: introFade }} aria-hidden="true">
-            <Ticker className="rack-ticker" items={['New on the lane', `${looks} looks`, `${pieces} pieces`, 'Every piece priced on its own', 'Pay online', 'Pick up today']} />
-            <Sticker className="rack-sticker" ring="STYLED ON THE RAIL • SOLD BY THE PIECE • " middle={<><b>{looks}</b>looks</>} />
+            <Sticker className="rack-sticker" ring="SHOWPIECE OF THE DAY • SOLD BY THE PIECE • " middle={<><small>No.</small><b>{ed.no}</b></>} />
           </motion.div>
           <motion.div className="rack-intro" style={{ opacity: introFade }} aria-hidden="true">
-            <p className="rack-kicker">New on the lane</p>
-            <p className="rack-shop">{s?.name && <Wordmark text={s.name} squeeze={squeeze} />}</p>
-            <p className="rack-tagline">{s?.info?.tagline || 'Order online · pick up at the counter'}</p>
-            <p className="rack-cue">Scroll to walk the lane <span>↓</span></p>
+            <p className="rack-kicker">No. {ed.no} · {ed.date}</p>
+            <p className="rack-shop">{seen && <Wordmark text="Showpiece of the Day" squeeze={squeeze} delay={0.25} />}</p>
+            <p className="rack-tagline">{list[0] ? `${list[0].name}, under the spotlight. Then the whole rail.` : 'The rail, under the spotlight.'}</p>
+            <p className="rack-cue">Scroll, the lights come up <span>↓</span></p>
           </motion.div>
           {current && (
             <motion.div className="rack-chapter" style={{ opacity: labelFade }} aria-hidden="true">
@@ -257,7 +299,7 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
               <AnimatePresence mode="popLayout" initial={false}>
                 <motion.span key={current.id} className="rack-label-in" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={quick}>
                   <span className="rack-label-meta">
-                    {isToday && <i>Look of the day</i>}
+                    {focus === 0 ? <i>Showpiece</i> : isToday && <i>Look of the day</i>}
                     <span className="num">{String(focus + 1).padStart(2, '0')} / {list.length}</span>
                   </span>
                   <strong>{current.name}</strong>
@@ -267,14 +309,16 @@ export default function Store3D({ onListView }: { onListView: () => void }) {
               </AnimatePresence>
             </motion.button>
           )}
+          {list.length > 1 && <Tape local={local} heroPx={heroPx} itemPx={itemPx} count={list.length} opacity={labelFade} scrollFor={scrollFor} />}
+          <motion.div className="rack-progress" style={{ scaleX: scrollYProgress }} aria-hidden="true" />
         </>
       )}
+      </div>
 
       <AnimatePresence>
         {searching && held === null && <Finder products={products ?? []} suggested={list} onPick={goTo} onClose={() => setSearching(false)} />}
       </AnimatePresence>
 
-      {held === null && <motion.div className="rack-progress" style={{ scaleX: scrollYProgress }} aria-hidden="true" />}
       <MoreOffTheRail pieces={offRail} looks={looks} onPiece={openPiece} onListView={onListView} />
 
       {createPortal(
@@ -328,6 +372,50 @@ function Finder({ products, suggested, onPick, onClose }: { products: Product[];
   );
 }
 
+const TAPE_STEP = 64; // px of tape between two garments
+
+/**
+ * A tailor's tape measure down the side: one numbered mark per garment, sliding past a red needle as you
+ * scroll. Tap a number to go to that garment; drag the tape to scrub along the rail (the page scrolls,
+ * so it's the same as scrolling, only faster).
+ */
+function Tape({ local, heroPx, itemPx, count, opacity, scrollFor }: {
+  local: MotionValue<number>; heroPx: number; itemPx: number; count: number; opacity: MotionValue<number>; scrollFor: (i: number) => number;
+}) {
+  const at = useTransform(local, v => clamp((v - heroPx) / itemPx, 0, count - 1));
+  const y = useTransform(at, v => -v * TAPE_STEP);
+  const drag = useRef<{ id: number; y: number; from: number; moved: boolean } | null>(null);
+  const down = (e: PointerEvent<HTMLDivElement>) => {
+    drag.current = { id: e.pointerId, y: e.clientY, from: window.scrollY, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dy = e.clientY - d.y;
+    if (!d.moved && Math.abs(dy) < 6) return;
+    d.moved = true;
+    scrollTo({ top: d.from - (dy / TAPE_STEP) * itemPx }); // pulling the tape up walks you forward
+  };
+  const up = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d || d.moved) return;
+    const mark = (e.target as HTMLElement).closest<HTMLElement>('[data-mark]');
+    if (mark) { haptic(6); scrollTo({ top: scrollFor(Number(mark.dataset.mark)), behavior: reducedMotion() ? 'auto' : 'smooth' }); }
+  };
+  return (
+    <motion.div className="tape" style={{ opacity }} aria-hidden="true" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; }}>
+      <motion.ol className="tape-track" style={{ y, top: `calc(50% - ${innerHeight}px)`, height: (count - 1) * TAPE_STEP + 2 * innerHeight }}>
+        {Array.from({ length: count }, (_, i) => (
+          <li key={i} data-mark={i} style={{ top: innerHeight + i * TAPE_STEP }}><span className="num">{String(i + 1).padStart(2, '0')}</span></li>
+        ))}
+      </motion.ol>
+      <span className="tape-needle" />
+    </motion.div>
+  );
+}
+
 const ListIcon = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
     <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
@@ -375,7 +463,8 @@ function MoreOffTheRail({ pieces, looks, onPiece, onListView }: { pieces: Produc
       <div className="rack-end-actions">
         <button className="btn accent" onClick={() => navigate('/lookbook')}>Open the lookbook</button>
         <button className="btn quiet" onClick={onListView}>See everything</button>
-        <button className="btn quiet" onClick={() => scrollTo({ top: 0, behavior: 'smooth' })}>Walk it again</button>
+        <button className="btn quiet" onClick={() => document.getElementById('showpiece')?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth' })}>Walk it again</button>
+        <button className="btn quiet" onClick={() => scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' })}>Back to the front page</button>
       </div>
       <p className="rack-end-links">
         <button className="link" onClick={() => navigate('/about')}>About the shop</button>

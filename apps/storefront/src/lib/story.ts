@@ -14,6 +14,12 @@ export function chapterFor(category: string | null) {
   return CHAPTERS[c] ?? { title: c, line: '' };
 }
 
+/** The front page is a daily paper: today's issue number (day of the year) and dateline. */
+export function edition(d = new Date()) {
+  const no = Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5);
+  return { no, vol: Math.max(1, d.getFullYear() - 2025), date: d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) };
+}
+
 /** Looks of the day: a handful of looks picked fresh each day (the same for everyone all day). */
 export const TODAY = { title: 'Looks of the day', line: (d: Date) => `Picked for ${d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}. Tomorrow, new ones.` };
 

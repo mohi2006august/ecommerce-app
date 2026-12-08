@@ -24,7 +24,9 @@ export const useStore = <T,>(s: Store<T>) => useSyncExternalStore(s.subscribe, s
 export const shop = createStore<Shop | null>(null);
 export const catalog = createStore<Product[] | null>(null);
 export const me = createStore<Customer | null | undefined>(undefined); // undefined = not checked yet
-export const ui = createStore({ bagOpen: false, bump: 0, toast: '' });
+/** railTo: a product the page asks the showpiece rail to bring under the spotlight (n makes repeats count). */
+export const ui = createStore<{ bagOpen: boolean; bump: number; toast: string; railTo: { id: string; n: number } | null }>({ bagOpen: false, bump: 0, toast: '', railTo: null });
+export const sendRailTo = (id: string) => ui.set(u => ({ ...u, railTo: { id, n: (u.railTo?.n ?? 0) + 1 } }));
 
 export async function loadShop() {
   const [s, products] = await Promise.all([api<Shop>(''), api<{ products: Product[] }>('/products')]);

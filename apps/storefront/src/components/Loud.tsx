@@ -1,19 +1,19 @@
-// The loud parts: a wordmark whose letters spring up and then squeeze as you scroll (Bricolage's weight
-// and width axes), a tilted ticker band, and a spinning round sticker. All of them sit still for
-// people who ask for less motion.
+// The loud parts: a wordmark whose letters spring up and then thin out as you scroll (Bodoni Moda's
+// weight axis, from black to hairline), a ticker band, and a spinning round sticker. All of them sit
+// still for people who ask for less motion.
 import { motion, useMotionValue, useTransform, type MotionValue } from 'motion/react';
 import { useMemo } from 'react';
 import { reducedMotion } from '../lib/motion';
 
 /**
- * squeeze: 0 = heavy and wide, 1 = thin, condensed and spread out. Each word is its own line on narrow
+ * squeeze: 0 = heavy and tight, 1 = hairline and spread out. Each word is its own line on narrow
  * screens; each letter rises from behind a mask, a little after the one before.
  */
 export function Wordmark({ text, squeeze, className = '', delay = 0.1 }: { text: string; squeeze?: MotionValue<number>; className?: string; delay?: number }) {
   const calm = useMemo(() => reducedMotion(), []);
   const still = useMotionValue(0);
-  const axes = useTransform(squeeze ?? still, t => `"wght" ${Math.round(800 - 560 * t)}, "wdth" ${Math.round(100 - 25 * t)}`);
-  const spread = useTransform(squeeze ?? still, t => `${(-0.045 + 0.22 * t).toFixed(3)}em`);
+  const axes = useTransform(squeeze ?? still, t => `"wght" ${Math.round(820 - 420 * t)}`);
+  const spread = useTransform(squeeze ?? still, t => `${(-0.03 + 0.12 * t).toFixed(3)}em`);
   let n = 0;
   return (
     <motion.span className={`wordmark ${className}`} style={squeeze && !calm ? { fontVariationSettings: axes, letterSpacing: spread } : undefined} aria-label={text} role="img">
