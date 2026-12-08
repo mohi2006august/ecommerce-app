@@ -3,9 +3,9 @@
 Point of sale, online store, inventory and accounting in one system, built for Indian
 retail shops.
 
-> **Status:** the backend for roadmap phases 1–4 is built and tested (50 tests). It runs with mock
-> keys: SMS/email print to the console, and Razorpay is faked in tests. The frontends (POS, back
-> office, storefront) are next ([roadmap](docs/ROADMAP.md)).
+> **Status:** the backend for roadmap phases 1–4 is built and tested (50 tests), and the customer
+> storefront is built. Both run with mock keys: SMS/email print to the console, and without Razorpay
+> keys checkout uses a test card. The POS and back office screens are next ([roadmap](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -26,7 +26,23 @@ pnpm dev
 `pnpm db` starts the database in the background; `pnpm db:stop` stops it. `pnpm seed` adds a demo
 shop with products, a counter and test logins (listed in `apps/api/scripts/seed.ts`).
 
+With the API running, `pnpm storefront` opens the shop front on http://localhost:5173 and
+`pnpm admin` opens the staff app on http://localhost:3001: the billing counter and the back office
+(products, stock, customers & suppliers, accounts, staff), one app for the owner and employees.
+
 Run the tests with `pnpm test`. More detail is in [Development](docs/DEVELOPMENT.md#3-getting-started).
+
+## Storefront (`apps/storefront`)
+
+Built for phones first. The shop is a 3D showroom (Three.js) driven by scrolling. It opens on a
+showpiece: one garment on its hanger, turning slowly under a spotlight. Scroll and the camera steps
+back, and the rail of clothes moves past. The garments are cut out of their real photos, swing on their
+hangers as the rail speeds up and slows, and ripple like cloth. Tap one to take it off the rail and
+drag to see the back. Add it to your bag and a paper shopping bag with the shop's name rises up; the
+garment folds and drops in, the bag bounces and goes to the bag button. The bag is a sheet you can
+throw away, and you remove an item by swiping it. After paying, the receipt prints out of a slot. A
+list view covers phones without WebGL and screen readers. It supports reduced motion, reduced
+transparency, high contrast and dark mode.
 
 ## Built so far (`apps/api`)
 
@@ -97,7 +113,7 @@ Start with **Architecture**, then **Requirements**, then **Roadmap**.
 ## Tech stack
 
 TypeScript everywhere: a Fastify API (modular monolith) on Node 24 with PostgreSQL and plain SQL
-migrations. Later come a Next.js storefront and a React PWA for POS and back office. Hosted in an
+migrations. The storefront is Vite + React + Motion with CSS 3D. A React PWA for POS and back office comes later. Hosted in an
 Indian cloud region. Details are in [Architecture §8](docs/ARCHITECTURE.md#8-recommended-tech-stack)
 and [Decisions](docs/DECISIONS.md).
 
@@ -106,8 +122,8 @@ and [Decisions](docs/DECISIONS.md).
 ```
 apps/
   api/          Fastify modular monolith (all business logic)    ← built
-  admin/        React PWA: back office + POS screens             ← later
-  storefront/   Next.js online store                             ← later
+  admin/        Staff app: counter + back office for owner/staff ← built
+  storefront/   Vite + React online store                        ← built
 docs/           the documents listed above
 ```
 

@@ -28,7 +28,19 @@ async function me(businessId: string, userId: string) {
   };
 }
 
+/**
+ * Whether a new shop can be created here. A public server runs one shop: only its first owner signs
+ * up, and everyone after that joins by invite (SIGNUP_OPEN=1 lets anyone create a shop). Local dev and
+ * tests are always open.
+ */
+async function signupOpen() {
+  if (!config.production || config.signupOpen) return true;
+  return !(await tx(SYSTEM, c => c.query('SELECT EXISTS (SELECT 1 FROM businesses) AS taken'))).rows[0].taken;
+}
+
 export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
+  app.get('/api/v1/auth/signup', { config: { auth: 'public' } }, async () => ({ open: await signupOpen() }));
+
   // Creates a business with its owner, default roles, main location and chart of accounts.
   app.post('/api/v1/auth/signup', {
     config: { auth: 'public' },
@@ -40,6 +52,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
     },
   }, async (req, reply) => {
     rateLimit(`signup:${req.ip}`, 5, 3_600_000);
+    if (!(await signupOpen())) throw new AppError(403, 'SIGNUP_CLOSED', 'This shop is already set up. Ask the owner to invite you.');
     const b = req.body as {
       business_name: string; shop_slug?: string; name: string; email: string; password: string; state_code?: string; gstin?: string;
     };
@@ -153,7 +166,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
       await pool.query(
         `INSERT INTO auth_tickets (kind, user_id, token_hash, expires_at) VALUES ('password_reset', $1, $2, now() + interval '15 minutes')`,
         [u.id, sha256(token)]);
-      await ctx.sendEmail(u.email, 'Reset your password', `Open this link within 15 minutes:\n${config.appBaseUrl}/reset-password#token=${token}`);
+      await ctx.sendEmail(u.email, 'Reset your password', `Open this link within 15 minutes:\n${config.staffAppUrl}/reset-password#token=${token}`);
     }
     return reply.code(204).send(); // same answer whether or not the email exists
   });
@@ -202,7 +215,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
       return inv;
     });
     // The token sits in the URL fragment, so it never reaches server or proxy logs.
-    return reply.code(201).send({ invite_id: invite.id, invite_url: `${config.appBaseUrl}/accept-invite#token=${token}`, expires_at: invite.expires_at });
+    return reply.code(201).send({ invite_id: invite.id, invite_url: `${config.staffAppUrl}/accept-invite#token=${token}`, expires_at: invite.expires_at });
   });
 
   // Employee signup step 2: the employee opens the link and sets a password.

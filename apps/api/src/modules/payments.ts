@@ -17,6 +17,7 @@ export type Razorpay = {
   refund(paymentId: string, o: { amount: number; notes: Record<string, string> }): Promise<{ id: string; status: string }>;
   createQr(o: { amount: number; notes: Record<string, string>; closeBy: number }): Promise<{ id: string; image_url: string }>;
   closeQr(qrId: string): Promise<unknown>;
+  fetchQrPayments(qrId: string): Promise<RzpPayment[]>;
   fetchSettlements(): Promise<RzpSettlement[]>;
 };
 
@@ -33,7 +34,12 @@ export function razorpayClient(keyId: string, keySecret: string): Razorpay {
       throw new AppError(502, 'PAYMENT_GATEWAY_ERROR', 'Payment gateway unreachable. Please try again.', undefined, e);
     }
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new AppError(502, 'PAYMENT_GATEWAY_ERROR', 'Payment gateway error. Please try again.', undefined, json);
+    if (!res.ok) {
+      const err = new AppError(502, 'PAYMENT_GATEWAY_ERROR', 'Payment gateway error. Please try again.', undefined, json);
+      // Razorpay's own reason, for the server log (the browser only ever gets the message above).
+      Object.assign(err, { gateway: { status: res.status, call: `${method} ${path.split('?')[0]}`, error: json?.error } });
+      throw err;
+    }
     return json;
   }
   const id = encodeURIComponent;
@@ -46,6 +52,7 @@ export function razorpayClient(keyId: string, keySecret: string): Razorpay {
       type: 'upi_qr', usage: 'single_use', fixed_amount: true, payment_amount: o.amount, description: 'Counter bill', close_by: o.closeBy, notes: o.notes,
     }),
     closeQr: q => call('POST', `/payments/qr_codes/${id(q)}/close`),
+    fetchQrPayments: async q => (await call('GET', `/payments/qr_codes/${id(q)}/payments`)).items ?? [],
     fetchSettlements: async () => (await call('GET', '/settlements?count=100')).items ?? [],
   };
 }
@@ -198,7 +205,29 @@ async function processQrPayment(ctx: Ctx, qrId: string, p: RzpPayment) {
   });
 }
 
-async function handleEvent(ctx: Ctx,event: { event: string; payload?: Record<string, { entity: any }> }) {
+/** Asks Razorpay whether a counter QR has been paid, and records it if so. Safe to repeat. */
+export async function confirmQr(ctx: Ctx, providerQrId: string) {
+  for (const p of await ctx.razorpay.fetchQrPayments(providerQrId)) await processQrPayment(ctx, providerQrId, p);
+}
+
+/**
+ * Every minute: open counter QRs from the last half hour are checked with Razorpay, so a payment is
+ * recorded even when its webhook never comes (or the account can't send qr_code.credited at all).
+ */
+export async function sweepCounterQrs(ctx: Ctx) {
+  const { rows } = await tx(SYSTEM, c => c.query(
+    `SELECT provider_qr_id FROM upi_qr_requests
+     WHERE status = 'open' AND provider_qr_id IS NOT NULL AND created_at > now() - interval '30 minutes' ORDER BY created_at LIMIT 100`));
+  for (const q of rows) {
+    try {
+      await confirmQr(ctx, q.provider_qr_id);
+    } catch (err) {
+      ctx.log.error({ err, qrId: q.provider_qr_id }, 'counter QR check failed; will retry');
+    }
+  }
+}
+
+async function handleEvent(ctx: Ctx, event: { event: string; payload?: Record<string, { entity: any }> }) {
   switch (event.event) {
     case 'payment.captured':
     case 'order.paid': {
@@ -254,6 +283,20 @@ export async function cleanupExpired() {
 }
 
 export function paymentRoutes(app: FastifyInstance, ctx: Ctx) {
+  // Hosts without a long-running server (Vercel) can't run the every-minute jobs themselves: a timer
+  // service calls this with "Authorization: Bearer <CRON_SECRET>" (Vercel's own cron sends that too).
+  app.route({
+    method: ['GET', 'POST'], url: '/api/v1/internal/run-jobs', config: { auth: 'public' },
+    handler: async req => {
+      if (!config.cronSecret || !safeEqual(String(req.headers.authorization ?? ''), `Bearer ${config.cronSecret}`)) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Not allowed');
+      }
+      await sweepPendingOrders(ctx);
+      await sweepCounterQrs(ctx);
+      await cleanupExpired();
+      return { ok: true };
+    },
+  });
   app.register(async scope => {
     // The signature covers the exact bytes Razorpay sent, so keep the raw body.
     scope.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => done(null, body));

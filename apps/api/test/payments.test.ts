@@ -242,3 +242,22 @@ test('the public catalog shows stock status but not costs', async () => {
   assert.equal(v.avg_cost_paise, undefined);
   assert.equal(v.on_hand, undefined);
 });
+
+test('the jobs address runs the sweeps for a timer service, and only with the secret', async () => {
+  const run = (auth?: string) => app.inject({ method: 'GET', url: '/api/v1/internal/run-jobs', headers: auth ? { authorization: auth } : {} });
+  assert.equal((await run('Bearer anything')).statusCode, 401, 'no secret configured: closed');
+  const was = config.cronSecret;
+  try {
+    Object.assign(config, { cronSecret: 'timer-secret' });
+    assert.equal((await run()).statusCode, 401);
+    assert.equal((await run('Bearer wrong')).statusCode, 401);
+    const cust = await customerLogin(app, otps, owner.slug);
+    const order = (await checkout(cust.cookie, 1)).json();
+    razorpay.pay(order.razorpay_order_id); // paid, webhook lost
+    await tx(owner.businessId, c => c.query(`UPDATE orders SET created_at = now() - interval '3 minutes' WHERE id = $1`, [order.order_id]));
+    assert.equal((await run('Bearer timer-secret')).statusCode, 200);
+    assert.equal(await orderStatus(order.order_id), 'placed');
+  } finally {
+    Object.assign(config, { cronSecret: was });
+  }
+});

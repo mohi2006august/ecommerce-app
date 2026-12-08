@@ -18,8 +18,14 @@ export const config = {
   databaseUrl: need('DATABASE_URL', 'postgres://retail_app:retail_app@localhost:5433/retail'),
   sessionSecret: need('SESSION_SECRET', 'dev-only-session-secret'),
   fieldEncryptionKey: need('FIELD_ENCRYPTION_KEY', '0'.repeat(64)), // 32 bytes as hex
-  appBaseUrl: need('APP_BASE_URL', 'http://localhost:5173'),
+  staffAppUrl: need('STAFF_APP_URL', 'http://localhost:3001'), // invite and password-reset links open the staff app
   allowedOrigins: need('ALLOWED_ORIGINS', 'http://localhost:5173,http://localhost:3001').split(','),
+  uploadsDir: env.UPLOADS_DIR ?? '.data/uploads', // product photos (core/storage.ts)
+  fileStorage: env.FILE_STORAGE === 'database' ? 'database' : 'disk', // 'database' where the disk doesn't last
+  cronSecret: env.CRON_SECRET ?? '', // lets a timer service run the background jobs (hosts without a long-running server)
+  sms: { twoFactorKey: env.TWOFACTOR_API_KEY ?? '', template: env.TWOFACTOR_TEMPLATE ?? '' }, // login codes (core/messaging.ts)
+  webDir: env.WEB_DIR ?? '', // built storefront (store/) and staff app (staff/) to serve; empty in local dev (Vite serves them)
+  signupOpen: env.SIGNUP_OPEN === '1', // production: anyone may create a shop; otherwise only the first owner can
   razorpay: {
     keyId: need('RAZORPAY_KEY_ID', 'rzp_test_dummy'),
     keySecret: need('RAZORPAY_KEY_SECRET', 'dummy'),

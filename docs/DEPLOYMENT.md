@@ -54,11 +54,153 @@ Small and managed. A single shop doesn't need Kubernetes.
 
 ---
 
+## 2a. Vercel: free, for testing (decision D-021)
+
+Vercel's free Hobby plan needs no card, but **it allows non-commercial use only**: fine for testing
+and showing the shop (Razorpay test mode), not for selling. Before taking real orders, move to Vercel
+Pro (same setup) or Fly.io (§2b).
+
+How it runs: the store (`/`) and staff app (`/staff`) are static files; the API is one function in
+Mumbai (`bom1`) that Vercel starts on demand; photos are in the database (`FILE_STORAGE=database`).
+Nothing runs between requests, so a free timer service calls `/api/v1/internal/run-jobs` every few
+minutes (expiring unpaid orders, catching missed payments), plus a daily Vercel cron as a backstop.
+The files: `vercel.json`, `scripts/vercel-build.mjs`, `apps/api/src/vercel.ts`.
+
+### First deploy
+
+1. **Supabase** set up (DEVELOPMENT.md "Using Supabase"), with the two database addresses in
+   `apps/api/.env` (they can stay switched off with `# `) and `apps/api/supabase-ca.crt` committed.
+2. **The code on GitHub:** commit and push; Vercel builds from the repository.
+3. **Vercel project:** sign up at vercel.com with GitHub (Hobby), **Add New → Project**, import the
+   repository. Leave Framework Preset as *Other*; the commands come from `vercel.json`. Don't deploy
+   yet if it offers; note the address it will use (`https://<project>.vercel.app`).
+4. **Settings file:** in PowerShell, in the project folder:
+   ```powershell
+   node scripts/make-vercel-env.mjs https://<project>.vercel.app
+   ```
+   It writes `apps/api/.env.vercel` (git-ignored). If it lists anything still to fill in (Razorpay
+   test keys from the Razorpay dashboard), open the file and replace the `PASTE_..._HERE` values.
+5. **Paste the settings:** Vercel → Project → **Settings → Environment Variables**, paste the whole
+   file's contents into the first box (Vercel splits them), choose Production, **Save**. Don't add
+   `NODE_ENV`: the build sets production itself.
+6. **Deploy:** Deployments → **Redeploy** (or push a commit). The build applies the database
+   migrations first.
+7. **Create the shop:** open `https://<project>.vercel.app/staff` → **New shop? Set it up**.
+8. **Timer:** at cron-job.org (free), create a job: URL
+   `https://<project>.vercel.app/api/v1/internal/run-jobs`, every 5 minutes, with a request header
+   `Authorization` = `Bearer ` followed by `CRON_SECRET` from `apps/api/.env.vercel`.
+9. **Razorpay webhook:** URL `https://<project>.vercel.app/webhooks/razorpay`, secret =
+   `RAZORPAY_WEBHOOK_SECRET` from `apps/api/.env.vercel`, events `payment.captured`, `order.paid`,
+   `refund.processed`, `refund.failed`.
+
+**Updating:** push to GitHub; Vercel rebuilds and migrates. **Limits to know:** uploads are capped
+at 4.5 MB (the staff app shrinks photos well below that); rate limits are kept per function
+instance, so they're looser than on one server; customer login codes need 2Factor (§2c), and
+password-reset email isn't connected yet.
+
+---
+
+## 2b. Fly.io: one always-on machine (decision D-020)
+
+The reference setup above is where we grow to. Here one machine on Fly.io in Mumbai runs the
+whole shop: the storefront at `/`, the staff app at `/staff`, and the API (which serves both
+apps). It sits next to the Supabase database, also in Mumbai. The files involved are `Dockerfile`
+and `fly.toml` at the repo root.
+
+**Cost:** Fly's Free plan covers $5 of usage a month once a card is added. One 512 MB machine plus a
+1 GB volume is about $3.84 at Fly's US prices; check the Mumbai price in Fly's billing page.
+
+### First deploy
+
+Run these in PowerShell from the repo folder. **Never paste keys or passwords into chat or
+commit them:** they go only into the `fly secrets set` command.
+
+1. **Supabase:** follow DEVELOPMENT.md "Using Supabase" up to step 4: a Mumbai project, Data API
+   off, the `retail_app` role, and the certificate saved as `apps/api/supabase-ca.crt`. The image
+   includes that file; it isn't a secret.
+2. **Fly account:** sign up at fly.io and add a card under Billing (this turns on the Free plan).
+3. **Install Fly's tool and sign in** (Fly's official installer; open a new PowerShell window
+   afterwards so `fly` is found):
+   ```powershell
+   iwr https://fly.io/install.ps1 -useb | iex
+   ```
+   ```powershell
+   fly auth login
+   ```
+4. **Create the app** (the name becomes `https://<name>.fly.dev`, so pick something like your
+   shop's name), then put the same name in `fly.toml` (`app = "..."`):
+   ```powershell
+   fly apps create <name>
+   ```
+5. **Create the photo volume** in Mumbai:
+   ```powershell
+   fly volumes create shop_data --region bom --size 1
+   ```
+6. **Make three random secrets.** Run this three times and keep each output (session, encryption,
+   webhook):
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+7. **Set the secrets.** Use single quotes so PowerShell leaves `$` and `&` alone. The two database
+   addresses follow `.env.example`; Razorpay test keys come from the Razorpay dashboard.
+   ```powershell
+   fly secrets set --stage DATABASE_URL='postgres://retail_app.<ref>:<password>@<pooler-host>:6543/postgres?sslmode=verify-full&sslrootcert=./supabase-ca.crt' MIGRATION_DATABASE_URL='postgres://postgres.<ref>:<password>@<pooler-host>:5432/postgres?sslmode=verify-full&sslrootcert=./supabase-ca.crt' SESSION_SECRET='<secret 1>' FIELD_ENCRYPTION_KEY='<secret 2>' RAZORPAY_WEBHOOK_SECRET='<secret 3>' RAZORPAY_KEY_ID='rzp_test_...' RAZORPAY_KEY_SECRET='<key secret>' STAFF_APP_URL='https://<name>.fly.dev/staff' ALLOWED_ORIGINS='https://<name>.fly.dev'
+   ```
+8. **Deploy.** Fly builds the image, applies the database migrations (`release_command`), then
+   starts one machine:
+   ```powershell
+   fly deploy --ha=false
+   ```
+9. **Create the shop:** open `https://<name>.fly.dev/staff`, choose **New shop? Set it up**, and
+   enter the shop name and your owner account. Sign-up then closes; the team joins by invite. Until
+   this is done, the store page shows an error.
+10. **Razorpay webhook:** URL `https://<name>.fly.dev/webhooks/razorpay`, secret = secret 3, events
+    `payment.captured`, `order.paid`, `refund.processed`, `refund.failed`.
+
+### Afterwards
+
+- **Updating:** `fly deploy --ha=false` again. Migrations run first; photos stay on the volume.
+- **Logs and health:** `fly logs`, `fly status`.
+- **Changing a secret** (for example switching to live Razorpay keys): `fly secrets set NAME='value'`
+  restarts the machine with it.
+- **Your own domain:** `fly certs add yourshop.in`, point the domain's DNS where Fly says, then add
+  `https://yourshop.in` to `ALLOWED_ORIGINS` and update `STAFF_APP_URL`.
+- **SMS login codes:** add the 2Factor settings (§2c) with `fly secrets set`. Email isn't connected
+  yet, so password-reset emails fail; staff sign-in, the counter and invite links work.
+- **More shops on one server:** set `SIGNUP_OPEN=1` to let anyone create a shop.
+
+---
+
+## 2c. SMS login codes: 2Factor
+
+Customers sign in with a one-time code by SMS. Without a provider, codes only print in the API's log
+in development, and the live site refuses to send them, so online customers can't sign in to pay.
+India requires every business sending SMS to register on a telecom DLT portal (the business, a sender
+name and each message template). 2Factor offers free help with that, usually 1–3 working days; the
+shop's documents (PAN, maybe GST) are needed.
+
+1. **Sign up at 2factor.in** and follow its DLT onboarding: register the shop, a 6-letter sender
+   name, and an OTP template, for example
+   `{#var#} is your login code for <Shop name>. It expires in 5 minutes.`
+2. **When the template is approved**, find in the 2Factor dashboard: the **API key**, and the
+   **template's name** as 2Factor shows it.
+3. **Check the API** in 2Factor's docs or dashboard: the code calls
+   `GET https://2factor.in/API/V1/{key}/SMS/{phone}/{code}/{template}` and expects
+   `{"Status":"Success",...}` (`twoFactorSender` in `apps/api/src/core/messaging.ts`). If 2Factor
+   shows a different format, adjust that one function.
+4. **Settings:** `TWOFACTOR_API_KEY` and `TWOFACTOR_TEMPLATE` in `apps/api/.env` (local testing sends
+   real SMS), then in the live settings: re-run `node scripts/make-vercel-env.mjs <address>` and paste
+   again on Vercel, or `fly secrets set` on Fly.
+
+A failed send shows customers "Couldn't send the code just now"; the server log records 2Factor's
+reason (never the key, which travels in the request address).
+
+---
+
 ## 3. CI/CD pipeline
 
 > **Built so far:** `.github/workflows/ci.yml` runs the type check and all tests on every push to
-> `main` and every pull request. The `Dockerfile` at the repo root builds the API image (run
-> `node scripts/migrate.ts` before starting a new version). The deploy steps below come later.
+> `main` and every pull request. Deploys: Vercel builds on every push (§2a); Fly.io by hand (§2b). The steps below come later.
 
 **On every pull request**
 

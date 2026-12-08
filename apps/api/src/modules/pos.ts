@@ -6,6 +6,7 @@ import { AppError, idempotent, notFound, S } from '../core/http.ts';
 import { staff } from '../core/auth.ts';
 import { ACC, postJournal } from '../core/posting.ts';
 import { loadInvoice, postInvoice, voidInvoice } from '../core/sales.ts';
+import { confirmQr } from './payments.ts';
 
 const paise = S.int(0, 1_000_000_000_00);
 const qty = S.str(1, 16, '^\\d{1,11}(\\.\\d{1,3})?$');
@@ -247,12 +248,28 @@ export function posRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.code(201).send({ qr_request_id: q.id, image_url: qr.image_url, amount_paise: b.amount_paise });
   });
 
+  // The counter asks every few seconds while the customer pays. An open QR is also checked with
+  // Razorpay (at most every 3 s), so it turns paid without waiting for a webhook.
+  const lastAsked = new Map<string, number>();
   app.get('/api/v1/pos/upi-qr/:id', { config: { auth: 'sales.create' }, schema: { params: S.idParam } }, async req => {
     const a = staff(req);
-    const { rows: [q] } = await tx(a.businessId, c => c.query(
-      'SELECT id, amount_paise, status, payment_id FROM upi_qr_requests WHERE id = $1', [(req.params as { id: string }).id]));
+    const id = (req.params as { id: string }).id;
+    const read = async () => (await tx(a.businessId, c => c.query(
+      'SELECT id, amount_paise, status, payment_id, provider_qr_id FROM upi_qr_requests WHERE id = $1', [id]))).rows[0];
+    let q = await read();
     if (!q) throw notFound('UPI QR');
-    return q;
+    if (q.status === 'open' && q.provider_qr_id && Date.now() - (lastAsked.get(id) ?? 0) >= 3000) {
+      lastAsked.set(id, Date.now());
+      if (lastAsked.size > 1000) lastAsked.delete(lastAsked.keys().next().value!);
+      try {
+        await confirmQr(ctx, q.provider_qr_id);
+        q = await read();
+      } catch (err) {
+        req.log.warn({ err, qrRequestId: id }, 'could not check the QR with Razorpay; the webhook or the sweep will catch it');
+      }
+    }
+    const { provider_qr_id: _, ...out } = q;
+    return out;
   });
 
   app.post('/api/v1/pos/upi-qr/:id/close', { config: { auth: 'sales.create' }, schema: { params: S.idParam } }, async (req, reply) => {

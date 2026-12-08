@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { config } from '../src/config.ts';
 import { pool, tx } from '../src/core/db.ts';
 import { cookieOf, customerLogin, hire, ip, phone, setup, signupOwner } from './helpers.ts';
 
@@ -128,4 +129,22 @@ test('each business only sees its own rows (row-level security)', async () => {
   // Even a query with no WHERE clause can't see another business's rows.
   const { rows: [{ n }] } = await tx(b.businessId, c => c.query('SELECT count(*)::int AS n FROM products'));
   assert.equal(n, 0);
+});
+
+test('on a live server, only the first owner can create a shop; SIGNUP_OPEN lets anyone', async () => {
+  await signupOwner(app); // the server already runs a shop
+  const open = async () => (await app.inject({ method: 'GET', url: '/api/v1/auth/signup' })).json().open;
+  assert.equal(await open(), true, 'local dev and tests are always open');
+  const was = { production: config.production, signupOpen: config.signupOpen };
+  try {
+    Object.assign(config, { production: true, signupOpen: false });
+    assert.equal(await open(), false);
+    const late = await signupOwner(app);
+    assert.equal(late.res.statusCode, 403);
+    assert.equal(late.res.json().code, 'SIGNUP_CLOSED');
+    Object.assign(config, { signupOpen: true });
+    assert.equal(await open(), true);
+  } finally {
+    Object.assign(config, was);
+  }
 });

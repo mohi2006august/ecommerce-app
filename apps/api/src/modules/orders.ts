@@ -8,6 +8,7 @@ import { customer, staff, type Staff } from '../core/auth.ts';
 import { mainLocation, nextNumber, releaseOrder, reserve } from '../core/posting.ts';
 import { postInvoice } from '../core/sales.ts';
 import { checkoutSignatureValid, processCapturedPayment, refundPayment } from './payments.ts';
+import type { MockRazorpay } from '../dev/mock-razorpay.ts';
 
 async function orderDetail(c: Db, id: string, partyId?: string) {
   const { rows: [o] } = await c.query(
@@ -19,7 +20,14 @@ async function orderDetail(c: Db, id: string, partyId?: string) {
   const lines = (await c.query(
     `SELECT l.variant_id, pr.name, v.sku, v.option_values, l.qty::text, l.unit_price_paise, l.total_paise
      FROM order_lines l JOIN product_variants v ON v.id = l.variant_id JOIN products pr ON pr.id = v.product_id WHERE l.order_id = $1`, [id])).rows;
-  return { ...o, lines };
+  // What the customer paid for it, and any money on its way back: shown on their order page.
+  const payments = (await c.query(
+    `SELECT p.id, p.method, p.amount_paise, p.received_at, p.provider_ref AS reference,
+       coalesce((SELECT json_agg(json_build_object('amount_paise', r.amount_paise, 'status', r.status,
+         'requested_at', r.created_at, 'updated_at', r.updated_at) ORDER BY r.created_at)
+         FROM refunds r WHERE r.payment_id = p.id), '[]') AS refunds
+     FROM payments p WHERE p.order_id = $1 AND p.direction = 'in' ORDER BY p.received_at`, [id])).rows;
+  return { ...o, lines, payments };
 }
 
 /** Cancels an open order, releases its stock and refunds any captured payment. */
@@ -100,6 +108,7 @@ export function orderRoutes(app: FastifyInstance, ctx: Ctx) {
       return {
         order_id: order.id, number: order.number, amount_paise: order.total_paise, currency: 'INR',
         razorpay_order_id: rzp.id, razorpay_key_id: config.razorpay.keyId, expires_at: order.expires_at,
+        payment_mode: 'mock' in ctx.razorpay ? 'mock' : 'razorpay',
       };
     });
     return reply.code(201).send(result);
@@ -125,6 +134,26 @@ export function orderRoutes(app: FastifyInstance, ctx: Ctx) {
     await processCapturedPayment(ctx, await ctx.razorpay.fetchPayment(b.razorpay_payment_id));
     return (await find()).rows[0];
   });
+
+  // Local development without Razorpay keys: the storefront's test checkout pays through the mock.
+  // Never registered in production (the mock is only created outside production).
+  if ('mock' in ctx.razorpay) {
+    const mock = ctx.razorpay as MockRazorpay;
+    app.post('/store/v1/:shop/dev/pay', {
+      config: { auth: 'customer' },
+      schema: { body: S.obj({ order_id: S.uuid }, ['order_id']) },
+    }, async req => {
+      const cust = customer(req);
+      const id = (req.body as { order_id: string }).order_id;
+      const find = () => tx(cust.businessId, c => c.query(
+        'SELECT id, number, status, razorpay_order_id FROM orders WHERE id = $1 AND party_id = $2', [id, cust.partyId]));
+      const { rows: [o] } = await find();
+      if (!o?.razorpay_order_id) throw notFound('Order');
+      await processCapturedPayment(ctx, mock.pay(o.razorpay_order_id));
+      const { rows: [after] } = await find();
+      return { id: after.id, number: after.number, status: after.status };
+    });
+  }
 
   app.get('/store/v1/:shop/orders', { config: { auth: 'customer' } }, async req => {
     const cust = customer(req);

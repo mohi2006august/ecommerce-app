@@ -17,6 +17,8 @@ import { orderRoutes } from './modules/orders.ts';
 import { paymentRoutes, type Razorpay } from './modules/payments.ts';
 import { accountingRoutes } from './modules/accounting.ts';
 import { reportRoutes } from './modules/reports.ts';
+import { mediaRoutes } from './modules/media.ts';
+import { webRoutes } from './modules/web.ts';
 
 export type Deps = {
   razorpay: Razorpay;
@@ -96,5 +98,7 @@ export function buildApp(deps: Deps) {
   paymentRoutes(app, ctx);
   accountingRoutes(app, ctx);
   reportRoutes(app);
+  mediaRoutes(app);
+  webRoutes(app); // last: everything that isn't the API is a page of the store or the staff app
   return app;
 }

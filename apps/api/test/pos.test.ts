@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { pool, tx } from '../src/core/db.ts';
 import { integrityChecks } from '../src/modules/admin.ts';
+import { sweepCounterQrs } from '../src/modules/payments.ts';
 import { as, balanced, cookieOf, hire, ledger, setup, signupOwner, webhook } from './helpers.ts';
 
-const { app, razorpay } = await setup();
+const { app, razorpay, ctx } = await setup();
 after(async () => { await app.close(); await pool.end(); });
 
 let owner: Awaited<ReturnType<typeof signupOwner>>, api: ReturnType<typeof as>;
@@ -181,6 +182,27 @@ test('dynamic UPI QR: confirmed by webhook, used once as the bill payment, refun
   const paymentId = (await api.get(`/api/v1/pos/upi-qr/${unused.qr_request_id}`)).json().payment_id;
   assert.equal((await api.post(`/api/v1/payments/${paymentId}/refund`)).statusCode, 201);
   assert.equal(razorpay.refunds.at(-1)!.amount, 20000);
+  assert.ok(await balanced(owner.businessId));
+});
+
+test('a counter QR turns paid without any webhook: when the counter asks, and in the minute sweep', async () => {
+  const status = async (id: string) => (await api.get(`/api/v1/pos/upi-qr/${id}`)).json();
+  // The counter is waiting: asking for the status checks with Razorpay.
+  const a = (await api.post('/api/v1/pos/upi-qr', { counter_id: counter, amount_paise: 30000 })).json();
+  razorpay.payQr([...razorpay.qrs.keys()].at(-1)!); // paid, but no webhook arrives
+  const seen = await status(a.qr_request_id);
+  assert.equal(seen.status, 'paid');
+  assert.equal(seen.provider_qr_id, undefined, 'Razorpay ids stay internal');
+
+  // Nobody is watching the counter: the sweep records it, once, however often it runs.
+  const b = (await api.post('/api/v1/pos/upi-qr', { counter_id: counter, amount_paise: 40000 })).json();
+  const paid = razorpay.payQr([...razorpay.qrs.keys()].at(-1)!);
+  await sweepCounterQrs(ctx);
+  await sweepCounterQrs(ctx);
+  const { rows: [q] } = await tx(owner.businessId, c => c.query('SELECT status FROM upi_qr_requests WHERE id = $1', [b.qr_request_id]));
+  const { rows: [n] } = await tx(owner.businessId, c => c.query(`SELECT count(*)::int AS n FROM payments WHERE method = 'upi_qr' AND provider_ref = $1`, [paid.id]));
+  assert.equal(q.status, 'paid');
+  assert.equal(n.n, 1);
   assert.ok(await balanced(owner.businessId));
 });
 
