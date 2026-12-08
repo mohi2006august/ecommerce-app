@@ -136,7 +136,7 @@ Full flow: [PAYMENTS.md](PAYMENTS.md).
 | XSS | Framework auto-escaping; product descriptions sanitised server-side (allowlist HTML); strict **Content-Security-Policy** with nonces; no `dangerouslySetInnerHTML` on user content |
 | Security headers | HSTS (with preload once stable), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `frame-ancestors 'none'` (except where embedding is needed), `Permissions-Policy` limiting camera to the POS origin |
 | CORS | Explicit allowlist of our own origins; no wildcard with credentials |
-| File uploads | Images only (JPEG/PNG/WebP), size limit, content-type sniffed, **re-encoded** server-side, stored under random keys in private storage, served via CDN. No SVG uploads |
+| File uploads | Product photos only: JPEG/PNG/WebP recognised from the bytes (the Content-Type header isn't trusted), 6 MB and 6000 px limits, 8 per product, staff with `products.edit` only. Stored under random names; served with `nosniff` and a `sandbox` CSP. No SVG. The staff app re-encodes photos before upload, which also strips EXIF data such as phone GPS location. *Gap:* the bulk `photos` script uploads files as they are; re-encode server-side when moving to object storage + CDN |
 | Rate limiting | Per IP and per account on auth, PIN, OTP, override, checkout, search; stricter for anonymous storefront traffic |
 | Bot / abuse protection | OTP limits per phone number (stops SMS-pumping fraud), challenge on suspicious checkout traffic, max open reservations per customer |
 | Error handling | Generic messages to clients; details only in server logs with a request ID |

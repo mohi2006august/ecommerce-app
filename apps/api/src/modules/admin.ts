@@ -39,7 +39,14 @@ export function adminRoutes(app: FastifyInstance) {
         ...S.obj({
           name: S.str(2, 100), gstin: S.str(15, 15, '^[0-9A-Z]{15}$'), state_code: S.str(2, 2, '^\\d{2}$'),
           gst_scheme: { enum: ['regular', 'composition'] }, address: S.str(0, 500),
-          settings: S.obj({ pos_allow_negative_stock: { type: 'boolean' } }),
+          settings: S.obj({
+            pos_allow_negative_stock: { type: 'boolean' },
+            // What the online store tells shoppers about the shop. Public.
+            store: S.obj({
+              tagline: S.str(0, 120), about: S.str(0, 1500), phone: S.str(0, 20), hours: S.str(0, 300),
+              pickup: S.str(0, 600), returns: S.str(0, 1000),
+            }),
+          }),
         }), minProperties: 1,
       },
     },

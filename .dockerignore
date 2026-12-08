@@ -1,5 +1,12 @@
 **/node_modules
 **/.data
 **/.env
+**/dist
+**/*.log
 .git
+.github
+.claude
 docs
+apps/api/test
+.vercel
+**/.env.vercel

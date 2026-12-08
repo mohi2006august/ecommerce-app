@@ -2,66 +2,13 @@ import { randomInt, randomUUID } from 'node:crypto';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { config } from '../src/config.ts';
-import { AppError, hmac } from '../src/core/http.ts';
-import type { Razorpay, RzpPayment, RzpSettlement } from '../src/modules/payments.ts';
+import { hmac } from '../src/core/http.ts';
+import { mockRazorpay } from '../src/dev/mock-razorpay.ts';
 
-/** In-memory Razorpay. `pay()` / `payQr()` simulate a customer paying. */
-export function fakeRazorpay() {
-  const orders = new Map<string, { amount: number; payments: RzpPayment[] }>();
-  const qrs = new Map<string, { amount: number; closed: boolean; payments: RzpPayment[] }>();
-  const refunds: { id: string; paymentId: string; amount: number; notes: Record<string, string> }[] = [];
-  const settlements: RzpSettlement[] = [];
-  let n = 0;
-  const api: Razorpay & { failRefunds: boolean } = {
-    failRefunds: false,
-    async createOrder(o) {
-      const id = `order_${++n}`;
-      orders.set(id, { amount: o.amount, payments: [] });
-      return { id };
-    },
-    async fetchPayment(id) {
-      for (const o of [...orders.values(), ...qrs.values()]) for (const p of o.payments) if (p.id === id) return p;
-      throw new AppError(502, 'PAYMENT_GATEWAY_ERROR', 'no such payment');
-    },
-    async createQr(o) {
-      const id = `qr_${++n}`;
-      qrs.set(id, { amount: o.amount, closed: false, payments: [] });
-      return { id, image_url: `https://rzp.example/${id}.png` };
-    },
-    async closeQr(id) {
-      qrs.get(id)!.closed = true;
-      return {};
-    },
-    async fetchSettlements() {
-      return settlements;
-    },
-    async fetchOrderPayments(orderId) {
-      return orders.get(orderId)?.payments ?? [];
-    },
-    async refund(paymentId, o) {
-      if (api.failRefunds) throw new AppError(502, 'PAYMENT_GATEWAY_ERROR', 'refund failed');
-      const r = { id: `rfnd_${++n}`, paymentId, amount: o.amount, notes: o.notes };
-      refunds.push(r);
-      return { id: r.id, status: 'pending' };
-    },
-  };
-  const pay = (orderId: string, amount?: number): RzpPayment => {
-    const o = orders.get(orderId)!;
-    const p = { id: `pay_${++n}`, order_id: orderId, amount: amount ?? o.amount, currency: 'INR', status: 'captured' };
-    o.payments.push(p);
-    return p;
-  };
-  const payQr = (qrId: string, amount?: number): RzpPayment => {
-    const q = qrs.get(qrId)!;
-    const p = { id: `pay_${++n}`, amount: amount ?? q.amount, currency: 'INR', status: 'captured' };
-    q.payments.push(p);
-    return p;
-  };
-  return Object.assign(api, { orders, qrs, refunds, settlements, pay, payQr });
-}
+export { mockRazorpay as fakeRazorpay } from '../src/dev/mock-razorpay.ts';
 
 export async function setup() {
-  const razorpay = fakeRazorpay();
+  const razorpay = mockRazorpay();
   const otps: { phone: string; code: string }[] = [];
   const emails: { to: string; subject: string; text: string }[] = [];
   const deps = {

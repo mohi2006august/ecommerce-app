@@ -177,6 +177,10 @@ and alerted.
 3. The QR shows on the POS screen / customer display.
 4. Customer pays → `qr_code.credited` webhook → server records the payment and pushes an
    SSE event → POS shows "Paid ✓" and completes the bill.
+   - **Without the webhook** (missed, or the account can't send `qr_code.credited` until Razorpay
+     turns on QR Codes): while the counter checks the QR's status, the server asks Razorpay for its
+     payments, at most every 3 s. A sweep also checks open QRs from the last 30 minutes every
+     minute. Recording is idempotent, so the webhook, the check and the sweep can all run.
 5. Cashier can cancel → the server closes the QR.
 6. **Paid after cancel/expiry** (race): the payment is recorded and flagged. The cashier
    either attaches it to a new bill or it's refunded. It's never silently lost.

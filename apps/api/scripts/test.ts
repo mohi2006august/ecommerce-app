@@ -14,6 +14,7 @@ try {
       NODE_ENV: 'test',
       LOG_LEVEL: process.env.LOG_LEVEL ?? 'silent', // LOG_LEVEL=error pnpm test shows server errors
       DATABASE_URL: 'postgres://retail_app:retail_app@localhost:5434/retail_test',
+      UPLOADS_DIR: '.data/uploads-test',
       SESSION_SECRET: 'test-session-secret',
       RAZORPAY_KEY_ID: 'rzp_test_key',
       RAZORPAY_KEY_SECRET: 'test_key_secret',

@@ -1,7 +1,7 @@
 // Products, variants, categories, barcodes. Prices are paise, tax-inclusive by default (docs/GST.md §2).
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { audit, tx, type Db } from '../core/db.ts';
+import { audit, SYSTEM, tx, type Db } from '../core/db.ts';
 import { AppError, notFound, S, slugify } from '../core/http.ts';
 import { staff } from '../core/auth.ts';
 import { ACC, mainLocation, moveStock, nextNumber, postJournal } from '../core/posting.ts';
@@ -17,6 +17,25 @@ const productFields = {
   hsn_code: S.str(4, 8, '^\\d{4,8}$'), tax_rate_bps: S.int(0, 10000), is_online: { type: 'boolean' },
   category_id: S.uuid, unit: { enum: ['pcs', 'kg', 'g', 'ltr', 'ml', 'm', 'box', 'pair', 'set'] },
 };
+
+/** A product's photos in display order, as a JSON column. */
+const IMAGES = `(SELECT coalesce(json_agg(json_build_object('id', i.id, 'url', '/media/' || i.file_key, 'width', i.width, 'height', i.height)
+  ORDER BY i.position), '[]') FROM product_images i WHERE i.product_id = p.id)`;
+
+/** The other products in a product's look, in order. Online-only lists pass a filter for the pieces. */
+const LOOK = (filter = '') => `(SELECT coalesce(json_agg(li.item_product_id ORDER BY li.position), '[]') FROM look_items li
+  JOIN products ip ON ip.id = li.item_product_id AND ip.archived_at IS NULL ${filter} WHERE li.product_id = p.id)`;
+
+/** The shop a single-shop server runs: the first one created ('' before the owner sets it up). */
+let first = '';
+export async function firstShop() {
+  if (!first) first = (await tx(SYSTEM, c => c.query('SELECT slug FROM businesses ORDER BY created_at LIMIT 1'))).rows[0]?.slug ?? '';
+  return first;
+}
+
+/** Variants in shelf order: clothing sizes smallest first (S, M, L, XL rather than by SKU), then by SKU. */
+const VARIANT_ORDER = `array_position(ARRAY['XXS','XS','S','M','L','XL','XXL','2XL','3XL','4XL'],
+  upper(coalesce(v.option_values->>'Size', v.option_values->>'size'))) NULLS LAST, v.sku`;
 
 /** Internal EAN-13 from the "20" in-store range (docs/POS.md §11). */
 export function ean13(seq: number) {
@@ -145,6 +164,28 @@ export function catalogRoutes(app: FastifyInstance) {
     return reply.code(204).send();
   });
 
+  // Shop the look: the other products in this product's photo, in display order (replaces the list).
+  app.put('/api/v1/products/:id/look', {
+    config: { auth: 'products.edit' },
+    schema: { params: S.idParam, body: S.obj({ items: { type: 'array', maxItems: 12, uniqueItems: true, items: S.uuid } }, ['items']) },
+  }, async (req, reply) => {
+    const a = staff(req);
+    const id = (req.params as { id: string }).id, items = (req.body as { items: string[] }).items;
+    if (items.includes(id)) throw new AppError(400, 'VALIDATION_FAILED', 'A product can’t be part of its own look');
+    await tx(a.businessId, async c => {
+      if (!(await c.query('SELECT 1 FROM products WHERE id = $1 AND archived_at IS NULL', [id])).rowCount) throw notFound('Product');
+      // Row-level security limits this to the shop's own products, so another shop's id never counts.
+      const { rows: [found] } = await c.query('SELECT count(*)::int AS n FROM products WHERE id = ANY($1) AND archived_at IS NULL', [items]);
+      if (found.n !== items.length) throw notFound('Product in the look');
+      await c.query('DELETE FROM look_items WHERE product_id = $1', [id]);
+      await c.query(
+        `INSERT INTO look_items (business_id, product_id, item_product_id, position)
+         SELECT $1, $2, item, ord FROM unnest($3::uuid[]) WITH ORDINALITY AS t(item, ord)`, [a.businessId, id, items]);
+      await audit(c, { businessId: a.businessId, userId: a.userId, action: 'product.look_changed', entityType: 'product', entityId: id, data: { items } });
+    });
+    return reply.code(204).send();
+  });
+
   // Adds a barcode; without a code, generates an internal EAN-13 for items that have none.
   app.post('/api/v1/variants/:id/barcodes', {
     config: { auth: 'products.edit' },
@@ -244,12 +285,12 @@ export function catalogRoutes(app: FastifyInstance) {
   app.get('/api/v1/products', { config: { auth: 'products.view' } }, async req => {
     const a = staff(req);
     const { rows } = await tx(a.businessId, c => c.query(
-      `SELECT p.id, p.name, p.slug, p.hsn_code, p.tax_rate_bps, p.is_online, p.category_id, p.unit,
+      `SELECT p.id, p.name, p.slug, p.description, p.hsn_code, p.tax_rate_bps, p.is_online, p.category_id, p.unit, ${IMAGES} AS images, ${LOOK()} AS look,
          json_agg(json_build_object('id', v.id, 'sku', v.sku, 'option_values', v.option_values,
            'price_paise', v.price_paise, 'mrp_paise', v.mrp_paise, 'reorder_level', v.reorder_level::text,
            'barcodes', (SELECT coalesce(json_agg(b.code), '[]') FROM barcodes b WHERE b.variant_id = v.id),
            'on_hand', coalesce(s.on_hand, 0.000)::text, 'reserved', coalesce(s.reserved, 0.000)::text,
-           'avg_cost_paise', CASE WHEN $1 THEN coalesce(s.avg_cost_paise, 0)::text END) ORDER BY v.sku) AS variants
+           'avg_cost_paise', CASE WHEN $1 THEN coalesce(s.avg_cost_paise, 0)::text END) ORDER BY ${VARIANT_ORDER}) AS variants
        FROM products p
        JOIN product_variants v ON v.product_id = p.id AND v.archived_at IS NULL
        LEFT JOIN stock_levels s ON s.variant_id = v.id
@@ -258,19 +299,27 @@ export function catalogRoutes(app: FastifyInstance) {
     return { products: rows };
   });
 
+  // Which shop this server runs, for a storefront that wasn't told (a static build on Vercel).
+  app.get('/store/v1', { config: { auth: 'public' } }, async () => ({ slug: await firstShop() }));
+
+  app.get('/store/v1/:shop', { config: { auth: 'public' } }, async req =>
+    (await tx(req.shopId!, c => c.query(
+      `SELECT name, slug, address, coalesce(settings->'store', '{}') AS info FROM businesses WHERE id = $1`, [req.shopId]))).rows[0]);
+
   // Public catalog: online products only, never costs or exact stock beyond "only N left".
   app.get('/store/v1/:shop/products', { config: { auth: 'public' } }, async req => {
     const { rows } = await tx(req.shopId!, c => c.query(
-      `SELECT p.id, p.name, p.slug, p.description,
+      `SELECT p.id, p.name, p.slug, p.description, cat.name AS category, ${IMAGES} AS images, ${LOOK("AND ip.is_online")} AS look,
          json_agg(json_build_object('id', v.id, 'sku', v.sku, 'option_values', v.option_values,
            'price_paise', v.price_paise, 'mrp_paise', v.mrp_paise,
            'in_stock', coalesce(s.on_hand - s.reserved, 0) > 0,
            'only_left', CASE WHEN s.on_hand - s.reserved BETWEEN 1 AND 5 THEN floor(s.on_hand - s.reserved)::int END
-         ) ORDER BY v.sku) AS variants
+         ) ORDER BY ${VARIANT_ORDER}) AS variants
        FROM products p
+       LEFT JOIN categories cat ON cat.id = p.category_id
        JOIN product_variants v ON v.product_id = p.id AND v.archived_at IS NULL
        LEFT JOIN stock_levels s ON s.variant_id = v.id
-       WHERE p.is_online AND p.archived_at IS NULL GROUP BY p.id ORDER BY p.name LIMIT 500`));
+       WHERE p.is_online AND p.archived_at IS NULL GROUP BY p.id, cat.name ORDER BY cat.name NULLS LAST, p.name LIMIT 500`));
     return { products: rows };
   });
 }

@@ -4,3 +4,5 @@ allowBuilds:
   # only re-creates symlinks inside the package (reviewed); needed for the embedded dev/test Postgres
   '@embedded-postgres/windows-x64': true
   '@embedded-postgres/linux-x64': true
+  # its install script only speeds up the first run; the bundler works without it
+  'esbuild': false

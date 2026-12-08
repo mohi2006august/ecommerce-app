@@ -115,6 +115,101 @@ and update the old entry's status.
 - **Consequences:** Nothing in the code is Supabase-specific, so moving to RDS or Cloud SQL later
   is a dump and restore. Supabase Storage remains an option for product images.
 
+### D-017 Storefront as a Vite + React single-page app (supersedes Next.js in D-005)
+- **Date:** 2026-12-07 · **Status:** Accepted
+- **Context:** The storefront is one shop's shelf, a bag and an orders list, used mostly on phones.
+  The owner wanted it to feel physical: products as 3D boxes you lift off a shelf and turn over,
+  sheets you throw away, items flying into the bag. That needs gestures, springs and shared
+  element transitions, which are client-side work.
+- **Decision:** Vite + React 19 + Motion, with CSS 3D transforms (no WebGL) and plain CSS tokens.
+  No router or state library: a 20-line history router and `useSyncExternalStore` stores. In dev,
+  Vite proxies `/store/v1` to the API so the customer cookie stays same-origin; in production the
+  built files are served from the same origin as the API.
+- **Consequences:** Small bundle, no server to run for the shop front. Product pages aren't
+  server-rendered, so link previews and search indexing need the API to serve basic HTML meta
+  for `/p/:slug` later. Without Razorpay keys the API runs a mock payment mode, and the storefront
+  shows a test card instead of Razorpay Checkout.
+
+### D-018 The storefront is a 3D showroom rail (Three.js), with real product photos
+- **Date:** 2026-12-07 · **Status:** Accepted (refines D-017: CSS 3D stays only for the list view)
+- **Context:** The owner, whose shop sells clothes, wanted customers to feel they are shopping in the
+  shop: real 3D, real product images, clothes on hangers they can almost feel, and a shopping bag the
+  clothes go into. A first version with gondola shelves and boxed products felt too much like a grid.
+- **Decision:** Three.js through React Three Fiber, loaded on demand.
+  - **Scroll-driven:** the page's own scroll drives the scene, so phone momentum, the keyboard and
+    screen readers work as usual. First a showpiece garment under a spotlight, then the camera steps
+    back and scrolling moves the rail.
+  - **Real-looking garments:** each photo's plain background is removed in the browser (a flood fill
+    bounded by edges; `store3d/garment.ts`). A photo that is already transparent is used as it is.
+    The cut-out hangs on a wooden hanger, or a hook for bags, as a cloth that ripples. It's sized to
+    about a body's width, so a full-length look hangs long and a shirt hangs short.
+  - **Room:** a limewashed wall with arched niches and window light, all painted on canvases at load
+    (no image downloads), plus dust drifting in the light.
+  - **Physics:** each garment is a damped pendulum driven by the rail's acceleration, stepped in fixed
+    time slices so it behaves the same at any frame rate. Its length follows the garment's, so long
+    coats swing slower and less far.
+  - **Buying:** Add to bag folds the garment into a 3D paper bag printed with the shop's name. It's
+    counted the moment it lands.
+  - **Fallback:** a list view remains for phones without WebGL, for screen-reader users (plus hidden
+    product buttons in the 3D view) and for anyone who prefers it.
+  - **Photo storage:** photos live in a `product_images` table plus file storage (`core/storage.ts`).
+    For now that's local disk.
+- **Consequences:** The store chunk adds about 250 KB gzipped, loaded after the first paint. It renders
+  every frame (the garments sway), which costs some battery while the store is open. Background removal
+  needs plain backdrops; on a busy photo it falls back to the full photo shape. Local disk storage only
+  works with one server; moving to Supabase Storage or S3 changes only `core/storage.ts`. A catalogue of
+  hundreds of products will need instancing and lazy textures.
+  - **Hangers and backs:** each hanger is shaped to its garment, from the shoulder line measured on
+    the cut-out's outline. We have no photos of the back, so the back is generated from the front:
+    each row takes the colour at the outline's edges, the front's details are dropped, and its soft
+    shading is kept.
+
+### D-019 Shop the look: an outfit's pieces are separate products, linked to the look
+
+- **Date:** 2026-12-07 · **Status:** Accepted
+- **Context:** An outfit photo shows several things (a coat, the top under it, jeans, a bag), and
+  shoppers want to buy any of them, each at its own price. Stock, barcodes and GST are tracked per
+  piece, and the same jeans appear in many outfits.
+- **Decision:** Every piece is an ordinary product. A `look_items` table lists the other products in
+  a product's photo, in order (`PUT /api/v1/products/:id/look`, set in the staff product editor). The
+  rail hangs looks, plus products that aren't just a piece of one. Pieces are bought from a look's
+  panel (one at a time or "the whole look") and from the list view. A product's description can end
+  with "Label: value" lines (Fabric, Fit, Care), which the store shows as a details list.
+- **Consequences:** No new pricing or stock logic: a whole look is simply several bag lines. A look's
+  price is the sum of its pieces at the moment, never a fixed bundle price; a bundle discount would
+  need its own rule. Removing a product leaves its look links in place, but the store skips them.
+
+### D-020 Start on one Fly.io machine in Mumbai that serves everything
+
+- **Date:** 2026-12-08 · **Status:** Accepted (the DEPLOYMENT.md §2 reference setup comes later)
+- **Context:** One shop, a small budget, and a Supabase database in Mumbai. Billing at the counter
+  needs the server close to the database. Fly.io's Free plan (from Nov 2026) covers a small
+  always-on machine in Mumbai (`bom`); Render and Railway are nearest in Singapore.
+- **Decision:** One always-on Fly.io machine (512 MB) with a 1 GB volume for product photos. The API
+  serves the built storefront at `/` and the staff app at `/staff/` when `WEB_DIR` is set, so
+  pages and API share an origin: no CORS, and the session cookies work as in development. The
+  store's page gets the shop's slug written in (`<meta name="shop">`), so one build fits any shop.
+  Migrations run as Fly's `release_command`. On a live server only the first owner can sign up
+  (`SIGNUP_OPEN=1` reopens it).
+- **Consequences:** Cheap, and simple to run: one `fly deploy`. No zero-downtime deploys and no
+  redundancy: a deploy restarts the shop for a few seconds, so deploy outside shop hours. Photos on
+  one volume tie us to one machine; moving them to Supabase Storage or S3 (`core/storage.ts`) frees
+  that. The in-process jobs need the machine always on (`auto_stop_machines = "off"`).
+
+### D-021 Vercel's free plan for testing, with the API as one function
+
+- **Date:** 2026-12-08 · **Status:** Accepted, for testing only
+- **Context:** No card yet, so Fly.io (D-020) isn't available. Vercel's Hobby plan is free without a
+  card but allows non-commercial use only, which covers testing and demos, not selling.
+- **Decision:** Static store and staff app; the API bundled into one Vercel function in Mumbai
+  (`scripts/vercel-build.mjs`, `apps/api/src/vercel.ts`); photos in the database
+  (`FILE_STORAGE=database`); the store asks the API which shop it is (`GET /store/v1`). The
+  every-minute jobs become `/api/v1/internal/run-jobs`, protected by `CRON_SECRET`, called by a free
+  timer service, with a daily Vercel cron as a backstop. Migrations run during the build.
+- **Consequences:** Free, no sleeping, deploys on every push. Before selling: Vercel Pro (same
+  setup) or Fly.io. Rate limits are per function instance, so looser. Uploads are capped at 4.5 MB
+  by Vercel. Photos in the database count against Supabase's database size (500 MB on its free plan).
+
 ---
 
 ### Template

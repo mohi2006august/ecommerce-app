@@ -5,7 +5,15 @@
     "db:stop": "pnpm --filter @retail/api db:stop",
     "dev": "pnpm --filter @retail/api dev",
     "seed": "pnpm --filter @retail/api seed",
+    "admin": "pnpm --filter @retail/admin dev",
+    "storefront": "pnpm --filter @retail/storefront dev",
     "test": "pnpm --filter @retail/api test",
-    "typecheck": "pnpm --filter @retail/api typecheck"
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }
