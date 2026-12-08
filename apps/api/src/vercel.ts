@@ -3,23 +3,42 @@
 // Vercel starts it on demand, so nothing runs between requests: the every-minute jobs are triggered
 // through /api/v1/internal/run-jobs instead (docs/DEPLOYMENT.md, "Vercel").
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { assertRlsApplies } from './core/db.ts';
 import { devEmailSender, smsSender } from './core/messaging.ts';
 import { razorpayClient } from './modules/payments.ts';
 
+// DATABASE_URL names ./supabase-ca.crt, which the build puts next to this file. Vercel doesn't start
+// the function in this folder, so move here before the first connection reads it.
+process.chdir(dirname(fileURLToPath(import.meta.url)));
+
 const app = buildApp({
   razorpay: razorpayClient(config.razorpay.keyId, config.razorpay.keySecret),
   sendOtp: smsSender(), // 2Factor once TWOFACTOR_API_KEY is set; refused in production until then
   sendEmail: devEmailSender,
 });
-const ready = (async () => {
+let ready: Promise<void> | undefined;
+const start = async () => {
   await assertRlsApplies();
   await app.ready();
-})();
+};
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
-  await ready;
+  try {
+    await (ready ??= start());
+  } catch (e) {
+    ready = undefined; // try again on the next request
+    console.error('The API could not start', e);
+    const err = e as { code?: string; message?: string };
+    res.writeHead(503, { 'content-type': 'application/problem+json', 'retry-after': '5' });
+    res.end(JSON.stringify({
+      title: 'The shop could not start', status: 503,
+      code: err.code, detail: err.message?.replace(/postgres(ql)?:\/\/\S+/g, '[database address]'),
+    }));
+    return;
+  }
   app.server.emit('request', req, res);
 }
