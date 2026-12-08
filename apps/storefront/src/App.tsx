@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { About } from './components/About';
 import { BagSheet } from './components/Bag';
 import { Dock, FlyLayer } from './components/Dock';
+import { Lookbook } from './components/Lookbook';
 import { Orders } from './components/Orders';
 import { Policies } from './components/Policies';
 import { ProductStage } from './components/ProductStage';
@@ -31,7 +32,9 @@ export function App() {
   useEffect(() => { load(); loadMe(); }, []);
   useEffect(() => { if (s) document.title = s.name; }, [s]);
 
-  const page = path === '/orders' ? 'orders' : path === '/policies' ? 'policies' : path === '/about' ? 'about' : 'shelf';
+  const page = path === '/orders' ? 'orders' : path === '/policies' ? 'policies' : path === '/about' ? 'about' : path === '/lookbook' ? 'lookbook' : 'shelf';
+  /** From the lookbook: into the 3D store (when the phone can show it) holding that look. */
+  const openOnRail = (slug: string) => { if (webgl) choose('3d'); navigate(`/p/${encodeURIComponent(slug)}`); };
   const slug = path.startsWith('/p/') ? decodeURIComponent(path.slice(3)) : null;
   const list = view === 'list';
   const product = list && slug ? products?.find(p => p.slug === slug) : undefined;
@@ -55,7 +58,7 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.div key={page === 'shelf' ? view : page} className="app" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={quick}>
-          {page === 'orders' ? <Orders /> : page === 'policies' ? <Policies /> : page === 'about' ? <About /> : storeFront}
+          {page === 'orders' ? <Orders /> : page === 'policies' ? <Policies /> : page === 'about' ? <About /> : page === 'lookbook' ? <Lookbook onOpen={openOnRail} /> : storeFront}
         </motion.div>
       </AnimatePresence>
 

@@ -16,6 +16,10 @@ import {
 
 export const RAIL_Y = 1.82;
 export const SPACING = 1.0;
+/** The opening is an empty lane: the rail waits this far to the right and glides in as you scroll. */
+export const ENTER = 4.5;
+/** How far the lights have come up: dark "after hours" at the very top, full showroom once you walk in. */
+export const dayness = (intro: number) => smooth(clamp((intro - 0.05) / 0.7, 0, 1));
 export const FOV = 42;
 const BAG = { w: 0.3, h: 0.32, d: 0.14 };
 
@@ -85,10 +89,11 @@ export function Rack(p: RackProps) {
     <>
       <color attach="background" args={['#cbb89b']} />
       <fog attach="fog" args={['#cbb89b', 7, 16]} />
-      <Lights />
+      <Lights rail={p.rail} />
       <Driver {...p} />
-      <Room />
-      <Motes />
+      <Room rail={p.rail} />
+      <Beam rail={p.rail} />
+      <Motes rail={p.rail} />
       {p.items.map(it => <Hanging key={it.product.id} it={it} rail={p.rail} hidden={p.held === it.index} restock={p.restock} onPick={p.onPick} />)}
       {p.held !== null && p.items[p.held] && <Dimmer hold={p.hold} it={p.items[p.held]} />}
       {p.held !== null && p.items[p.held] && <Held {...p} it={p.items[p.held]} />}
@@ -97,9 +102,23 @@ export function Rack(p: RackProps) {
   );
 }
 
-function Lights() {
+const NIGHT = new THREE.Color('#15110d'), DAY = new THREE.Color('#cbb89b');
+
+/** Soft general light and a warm spotlight. At the very top it's after hours: only the spotlight is on. */
+function Lights({ rail }: { rail: RefObject<RailState> }) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
+  const hemi = useRef<THREE.HemisphereLight>(null), key = useRef<THREE.DirectionalLight>(null), fill = useRef<THREE.DirectionalLight>(null);
+  useFrame(() => {
+    const e = dayness(rail.current!.intro);
+    if (hemi.current) hemi.current.intensity = 0.1 + 0.4 * e;
+    if (key.current) key.current.intensity = 0.06 + 0.49 * e;
+    if (fill.current) fill.current.intensity = 0.03 + 0.17 * e;
+    spot.intensity = 9 + 25 * e; // a low pool of light at night, the full showroom spotlight by day
+    scene.environmentIntensity = 0.05 + 0.23 * e;
+    if (scene.background instanceof THREE.Color) scene.background.lerpColors(NIGHT, DAY, e);
+    if (scene.fog) scene.fog.color.lerpColors(NIGHT, DAY, e);
+  });
   useEffect(() => {
     const pmrem = new THREE.PMREMGenerator(gl);
     const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -116,9 +135,9 @@ function Lights() {
   }, []);
   return (
     <>
-      <hemisphereLight args={['#fff4e6', '#6f624f', 0.5]} />
-      <directionalLight position={[1.5, 4, 4]} intensity={0.55} color="#fff4e4" />
-      <directionalLight position={[-3, 2.5, 1]} intensity={0.2} color="#ffe0bd" />
+      <hemisphereLight ref={hemi} args={['#fff4e6', '#6f624f', 0.5]} />
+      <directionalLight ref={key} position={[1.5, 4, 4]} intensity={0.55} color="#fff4e4" />
+      <directionalLight ref={fill} position={[-3, 2.5, 1]} intensity={0.2} color="#ffe0bd" />
       <primitive object={spot} />
       <primitive object={spot.target} />
     </>
@@ -145,13 +164,15 @@ function Driver({ heroPx, itemPx, items, wide, rail }: RackProps) {
   }, []);
   useFrame(({ camera }, dt) => {
     const k = Math.max(1 / 240, Math.min(dt, 0.25)), y = window.scrollY, r = rail.current!, ease = 1 - Math.exp(-k / 0.12);
-    const target = items.length > 1 ? clamp((y - heroPx) / itemPx, 0, items.length - 1) * SPACING : 0;
+    r.intro += (clamp(y / heroPx, 0, 1) - r.intro) * ease; // smoothed too, so a mouse wheel's steps glide
+    // The rail arrives during the second half of the opening, so the clothes swing in as the lights come up.
+    const arriving = 1 - smooth(clamp((r.intro - 0.1) / 0.7, 0, 1));
+    const target = (items.length > 1 ? clamp((y - heroPx) / itemPx, 0, items.length - 1) * SPACING : 0) - ENTER * arriving;
     const next = r.off + (target - r.off) * ease;
     const vel = (next - r.off) / k;
     r.acc = clamp((vel - r.vel) / k, -40, 40);
     r.vel = vel;
     r.off = next;
-    r.intro += (clamp(y / heroPx, 0, 1) - r.intro) * ease; // smoothed too, so a mouse wheel's steps glide
     const l = lean.current, follow = 1 - Math.exp(-k / 0.4);
     l.x += (l.tx - l.x) * follow;
     l.y += (l.ty - l.y) * follow;
@@ -174,7 +195,7 @@ const WALL_Z = -1.6;
  * A quiet boutique: limewashed wall with an arched niche every 2.4 m (one frames the showpiece),
  * sunlight from a window falling across it, oak floor, a chrome rail hung from the ceiling.
  */
-function Room() {
+function Room({ rail }: { rail: RefObject<RailState> }) {
   const floor = useMemo(() => { const t = floorBoards(); t.repeat.set(60 / 1.6, 20 / 1.6); return t; }, []);
   const light = useMemo(() => glow(), []);
   const wall = useMemo(() => {
@@ -182,7 +203,15 @@ function Room() {
     for (const t of [map, light]) t.repeat.set(60 / BAY, 1); // 12.5 bays each side: a niche centred at x = 0
     return new THREE.MeshStandardMaterial({ map, emissiveMap: light, emissive: '#ffd6a0', emissiveIntensity: 0.32, roughness: 0.95 });
   }, []);
-  const sun = useMemo(() => windowLight(), []);
+  const sun = useMemo(() => new THREE.MeshBasicMaterial({
+    map: windowLight(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.22, fog: false,
+  }), []);
+  // In the dark the niches glow; the window's sunlight only comes in once the lights are up.
+  useFrame(() => {
+    const e = dayness(rail.current!.intro);
+    wall.emissiveIntensity = 0.32 + 0.55 * (1 - e);
+    sun.opacity = 0.22 * e;
+  });
   const drops = useMemo(() => Array.from({ length: 21 }, (_, i) => (i - 10) * 2.4 + 1.2), []); // never through the middle of the view
   return (
     <group>
@@ -193,9 +222,8 @@ function Room() {
       <mesh position={[0, 3, WALL_Z]} material={wall}>
         <planeGeometry args={[60, 6]} />
       </mesh>
-      <mesh position={[1.05, 1.6, WALL_Z + 0.005]}>
+      <mesh position={[1.05, 1.6, WALL_Z + 0.005]} material={sun}>
         <planeGeometry args={[1.7, 2.1]} />
-        <meshBasicMaterial map={sun} transparent depthWrite={false} blending={THREE.AdditiveBlending} opacity={0.22} fog={false} />
       </mesh>
       {/* Where the floor meets the wall, a little darker. */}
       <mesh rotation-x={-Math.PI / 2} position={[0, 0.002, WALL_Z + 0.35]}>
@@ -232,7 +260,7 @@ const corner = (() => {
 })();
 
 /** Dust drifting in the light: a hundred or so faint specks, still when you prefer less motion. */
-function Motes() {
+function Motes({ rail }: { rail: RefObject<RailState> }) {
   const n = matchMedia('(min-width: 900px)').matches ? 180 : 100;
   const { geo, seed } = useMemo(() => {
     const seed = Float32Array.from({ length: n * 4 }, () => Math.random());
@@ -245,6 +273,7 @@ function Motes() {
   }), []);
   const calm = useMemo(() => reducedMotion(), []);
   useFrame(({ clock }) => {
+    mat.opacity = 0.45 + 0.45 * (1 - dayness(rail.current!.intro)); // dust shows best in the dark
     const t = calm ? 0 : clock.elapsedTime, p = geo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < n; i++) {
       const a = seed[i * 4], b = seed[i * 4 + 1], c = seed[i * 4 + 2], d = seed[i * 4 + 3];
@@ -255,6 +284,45 @@ function Motes() {
     p.needsUpdate = true;
   });
   return <points geometry={geo} material={mat} />;
+}
+
+/**
+ * A shaft of light falling into the empty centre arch at the very top: a cone that is brightest where
+ * you look straight through it and fades at its edges and towards the floor. Gone once the lights are up.
+ */
+function Beam({ rail }: { rail: RefObject<RailState> }) {
+  const ref = useRef<THREE.Mesh>(null);
+  const { geo, mat } = useMemo(() => {
+    const height = 3.3;
+    const geo = new THREE.CylinderGeometry(0.05, 0.78, height, 48, 1, true);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 0 }, uColor: { value: new THREE.Color('#ffd9a6') } },
+      vertexShader: `
+        varying vec3 vN; varying vec3 vV; varying float vY;
+        void main() {
+          vN = normalize(normalMatrix * normal);
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vV = normalize(-mv.xyz);
+          vY = position.y / ${height.toFixed(1)} + 0.5;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform float uOpacity; uniform vec3 uColor; varying vec3 vN; varying vec3 vV; varying float vY;
+        void main() {
+          float through = pow(abs(dot(normalize(vN), normalize(vV))), 1.8);
+          float a = through * mix(0.12, 1.0, vY) * uOpacity;
+          gl_FragColor = vec4(uColor * a, a);
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    return { geo, mat };
+  }, []);
+  useFrame(() => {
+    const e = dayness(rail.current!.intro);
+    mat.uniforms.uOpacity.value = 0.62 * (1 - e);
+    if (ref.current) ref.current.visible = e < 0.99;
+  });
+  return <mesh ref={ref} geometry={geo} material={mat} position={[0, 1.65, WALL_Z + 0.55]} renderOrder={1} />;
 }
 
 const shadowTex = glow('0,0,0');
@@ -425,8 +493,8 @@ function ShoppingBag({ brand, rise, away, squash }: { brand: string; rise: Motio
   const ref = useRef<THREE.Group>(null);
   const size = useThree(s => s.size);
   // The shop's name is printed in the heading font: wait for it, or the bag would keep a fallback.
-  const [font, setFont] = useState(() => document.fonts.check(`600 64px ${DISPLAY_FONT}`));
-  useEffect(() => { if (!font) document.fonts.load(`600 64px ${DISPLAY_FONT}`).then(() => setFont(true), () => {}); }, [font]);
+  const [font, setFont] = useState(() => document.fonts.check(`800 64px ${DISPLAY_FONT}`));
+  useEffect(() => { if (!font) document.fonts.load(`800 64px ${DISPLAY_FONT}`).then(() => setFont(true), () => {}); }, [font]);
   const m = useMemo(() => {
     const kraft = new THREE.MeshStandardMaterial({ color: '#c49a68', roughness: 0.85 });
     const inside = new THREE.MeshStandardMaterial({ color: '#8c6a45', roughness: 0.9 });
