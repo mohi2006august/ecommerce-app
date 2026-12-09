@@ -111,6 +111,26 @@ test('checkout reserves stock; a verified webhook places the order once and book
   assert.ok(await balanced(owner.businessId));
 });
 
+test('a ₹0 bag is refused with a clear reason, before any stock is held', async () => {
+  const free = await app.inject({
+    method: 'POST', url: '/api/v1/products', headers: { cookie: owner.cookie },
+    payload: { name: 'Free sample', tax_rate_bps: 0, is_online: true, variants: [{ sku: 'FREE-1', price_paise: 0, option_values: {} }] },
+  });
+  assert.equal(free.statusCode, 201);
+  const cust = await customerLogin(app, otps, owner.slug);
+  const before = razorpay.orders.size;
+  const res = await app.inject({
+    method: 'POST', url: `/store/v1/${owner.slug}/checkout`, headers: { cookie: cust.cookie, 'idempotency-key': `free-${uid()}` },
+    payload: { lines: [{ variant_id: free.json().variants[0].id, qty: 1 }] },
+  });
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.json().code, 'ORDER_TOO_SMALL');
+  assert.equal(res.json().title, 'Online orders must be at least ₹1');
+  assert.equal(razorpay.orders.size, before, 'Razorpay was never asked');
+  const { rows } = await tx(owner.businessId, c => c.query('SELECT 1 FROM order_lines WHERE variant_id = $1', [free.json().variants[0].id]));
+  assert.equal(rows.length, 0, 'no order was saved');
+});
+
 test('the browser callback checks the signature and confirms with Razorpay', async () => {
   const cust = await customerLogin(app, otps, owner.slug);
   const order = (await checkout(cust.cookie, 1)).json();

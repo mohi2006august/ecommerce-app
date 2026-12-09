@@ -5,16 +5,24 @@ import { api, createStoreLite, rupees } from './lib/api';
 
 const spring = { type: 'spring', bounce: 0, duration: 0.35 } as const;
 
-/** Loads a GET endpoint; reload() after changes. Pass null to wait. */
+// The last answer for each address, so a screen opened before shows at once while it refreshes.
+// Memory only, and emptied when someone signs in or out.
+const loaded = new Map<string, unknown>();
+export const forgetLoaded = () => loaded.clear();
+
+/** Loads a GET endpoint (showing the last answer meanwhile); reload() after changes. Pass null to wait. */
 export function useLoad<T>(path: string | null) {
-  const [data, setData] = useState<T | null>(null);
+  const [data, setData] = useState<T | null>(() => (path ? (loaded.get(path) as T | undefined) ?? null : null));
   const [error, setError] = useState('');
   const reload = useCallback(() => {
     if (!path) return Promise.resolve();
-    return api<T>(path).then(d => { setData(d); setError(''); }, e => setError((e as Error).message));
+    return api<T>(path).then(d => { loaded.set(path, d); setData(d); setError(''); }, e => setError((e as Error).message));
   }, [path]);
-  useEffect(() => { reload(); }, [reload]);
-  return { data, error, reload, setData };
+  useEffect(() => {
+    if (path && loaded.has(path)) setData(loaded.get(path) as T);
+    reload();
+  }, [path, reload]);
+  return { data, error, reload };
 }
 
 export function Page({ title, sub, actions, children }: { title: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
