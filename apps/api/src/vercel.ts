@@ -21,10 +21,8 @@ const app = buildApp({
   sendEmail: emailSender(),
 });
 let ready: Promise<void> | undefined;
-const start = async () => {
-  await assertRlsApplies();
-  await app.ready();
-};
+// Side by side: the first database connection and loading the routes don't wait for each other.
+const start = async () => { await Promise.all([assertRlsApplies(), app.ready()]); };
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {

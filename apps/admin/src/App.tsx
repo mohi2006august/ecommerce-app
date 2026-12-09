@@ -18,9 +18,20 @@ import { Settings } from './components/Settings';
 import { Staff } from './components/Staff';
 import { Stock } from './components/Stock';
 import { api, can, type Me } from './lib/api';
-import { Toaster } from './ui';
+import { forgetLoaded, Toaster } from './ui';
 
 const BASE = import.meta.env.BASE_URL; // '/' in dev, '/staff/' when built (links in invite and reset emails)
+
+// Who was signed in last, so the app opens at once while /me checks the session in the background.
+// Only names and permissions: the session itself stays in its HttpOnly cookie, and the server checks
+// every request, so a stale copy can show a menu but never data.
+const SAVED_ME = 'staff-me';
+const savedMe = (): Me | undefined => {
+  try { return JSON.parse(localStorage.getItem(SAVED_ME) ?? 'null') ?? undefined; } catch { return undefined; }
+};
+const saveMe = (m: Me | null) => {
+  try { if (m) localStorage.setItem(SAVED_ME, JSON.stringify(m)); else localStorage.removeItem(SAVED_ME); } catch { /* private mode */ }
+};
 
 type Key = 'home' | 'counter' | 'returns' | 'orders' | 'products' | 'stock' | 'labels' | 'photos' | 'parties' | 'accounts' | 'staff' | 'settings';
 type Section = { key: Key; label: string; group: string; icon: ReactNode; allowed: (me: Me) => boolean; screen: (me: Me, go: (k: Key) => void) => ReactNode };
@@ -42,10 +53,15 @@ const SECTIONS: Section[] = [
 ];
 
 export function App() {
-  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [me, setMeState] = useState<Me | null | undefined>(savedMe);
   const [key, setKey] = useState<Key>(() => location.hash.slice(1) as Key);
   const [menu, setMenu] = useState(false);
-  useEffect(() => { api<Me>('/me').then(setMe, () => setMe(null)); }, []);
+  const setMe = (m: Me | null) => {
+    if (m?.user.id !== savedMe()?.user.id) forgetLoaded(); // someone else: drop the last person's screens
+    saveMe(m);
+    setMeState(m);
+  };
+  useEffect(() => { api<Me>('/me').then(setMe, () => setMe(null)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const on = () => setKey(location.hash.slice(1) as Key);
     addEventListener('hashchange', on);
