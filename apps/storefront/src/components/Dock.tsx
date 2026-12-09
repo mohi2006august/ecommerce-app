@@ -6,9 +6,21 @@ import { navigate } from '../lib/router';
 import { bag, createStore, ui, useStore } from '../lib/store';
 import { BagIcon, ReceiptIcon, ShelfIcon } from './icons';
 
+/** Liquid Glass reacts to touch: a soft light follows the finger or cursor across the dock. */
+const shine = (e: React.PointerEvent<HTMLElement>, on: boolean) => {
+  const el = e.currentTarget, r = el.getBoundingClientRect();
+  el.style.setProperty('--mx', `${e.clientX - r.left}px`);
+  el.style.setProperty('--my', `${e.clientY - r.top}px`);
+  el.style.setProperty('--lit', on ? '1' : '0');
+};
+
 export function Dock({ page }: { page: string }) {
   return (
-    <nav className="dock" aria-label="Main">
+    <nav
+      className="dock" aria-label="Main"
+      onPointerMove={e => shine(e, true)} onPointerDown={e => shine(e, true)}
+      onPointerLeave={e => shine(e, false)} onPointerUp={e => { if (e.pointerType !== 'mouse') shine(e, false); }}
+    >
       <Tab to="/" label="Store" current={page === 'shelf'} icon={<ShelfIcon />} />
       <Tab to="/lookbook" label="Looks" current={page === 'lookbook'} icon={<LooksIcon />} />
       <Tab to="/orders" label="Orders" current={page === 'orders'} icon={<ReceiptIcon />} />
