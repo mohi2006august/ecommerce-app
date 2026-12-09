@@ -24,6 +24,8 @@ export const config = {
   fileStorage: env.FILE_STORAGE === 'database' ? 'database' : 'disk', // 'database' where the disk doesn't last
   cronSecret: env.CRON_SECRET ?? '', // lets a timer service run the background jobs (hosts without a long-running server)
   sms: { twoFactorKey: env.TWOFACTOR_API_KEY ?? '', template: env.TWOFACTOR_TEMPLATE ?? '' }, // login codes (core/messaging.ts)
+  // password-reset emails through Brevo (core/messaging.ts); EMAIL_FROM must be a sender verified in Brevo
+  email: { brevoKey: env.BREVO_API_KEY ?? '', from: env.EMAIL_FROM ?? '', fromName: env.EMAIL_FROM_NAME ?? '' },
   webDir: env.WEB_DIR ?? '', // built storefront (store/) and staff app (staff/) to serve; empty in local dev (Vite serves them)
   signupOpen: env.SIGNUP_OPEN === '1', // production: anyone may create a shop; otherwise only the first owner can
   razorpay: {

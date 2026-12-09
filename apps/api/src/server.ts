@@ -1,7 +1,7 @@
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { assertRlsApplies, pool, SYSTEM, tx } from './core/db.ts';
-import { devEmailSender, smsSender } from './core/messaging.ts';
+import { emailSender, smsSender } from './core/messaging.ts';
 import { mockRazorpay } from './dev/mock-razorpay.ts';
 import { integrityChecks } from './modules/admin.ts';
 import { cleanupExpired, razorpayClient, sweepCounterQrs, sweepPendingOrders } from './modules/payments.ts';
@@ -12,7 +12,7 @@ await assertRlsApplies();
 const mock = !config.production && /^rzp_test_(dummy|x+)$/.test(config.razorpay.keyId);
 if (mock) console.warn('Razorpay mock mode: no keys set, payments are simulated and nothing is charged.');
 const razorpay = mock ? mockRazorpay() : razorpayClient(config.razorpay.keyId, config.razorpay.keySecret);
-const deps = { razorpay, sendOtp: smsSender(), sendEmail: devEmailSender };
+const deps = { razorpay, sendOtp: smsSender(), sendEmail: emailSender() };
 const app = buildApp(deps);
 await app.listen({ port: config.port, host: '0.0.0.0' });
 

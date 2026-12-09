@@ -30,6 +30,37 @@ export function twoFactorSender(apiKey: string, template = '') {
   };
 }
 
+/** Whether this server can really send email (Brevo set up). */
+export const emailReady = () => !!(config.email.brevoKey && config.email.from);
+/** The email sender for this server: Brevo when configured, else the dev printer. */
+export const emailSender = () => (emailReady() ? brevoEmailSender(config.email.brevoKey, config.email.from, config.email.fromName) : devEmailSender);
+
+/**
+ * Sends through Brevo's transactional email API (POST api.brevo.com/v3/smtp/email, free for 300 a day),
+ * answered with 201 and a message id. The sender address must be one verified in Brevo (Senders). The key
+ * travels in a header and is never logged; only Brevo's status and reason are.
+ */
+export function brevoEmailSender(apiKey: string, from: string, fromName = '') {
+  return async (to: string, subject: string, text: string) => {
+    const failed = (provider: object) => Object.assign(
+      new AppError(503, 'EMAIL_UNAVAILABLE', 'Couldn’t send the email just now. Please try again in a minute.'), { provider });
+    let res: Response;
+    try {
+      res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST', signal: AbortSignal.timeout(10_000),
+        headers: { 'api-key': apiKey, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ sender: { email: from, ...(fromName ? { name: fromName } : {}) }, to: [{ email: to }], subject, textContent: text }),
+      });
+    } catch (e) {
+      throw failed({ reason: (e as Error).name });
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({})) as { code?: string; message?: string };
+      throw failed({ status: res.status, reason: body.code ?? body.message });
+    }
+  };
+}
+
 export async function devOtpSender(phone: string, code: string) {
   if (config.production) throw new AppError(503, 'SMS_UNAVAILABLE', 'SMS sending is not configured');
   console.log(`[dev] OTP for ${phone}: ${code}`);
