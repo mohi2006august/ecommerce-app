@@ -81,10 +81,17 @@ export function ResetPassword() {
   );
 }
 
-export function ForgotPassword({ onBack }: { onBack: () => void }) {
+/** byEmail false: this shop can't send email yet, so say so rather than promise a link that won't come. */
+export function ForgotPassword({ onBack, byEmail = true }: { onBack: () => void; byEmail?: boolean }) {
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  if (!byEmail) return (
+    <>
+      <p className="muted">Password reset by email isn’t switched on for this shop yet, so no reset email would arrive. Ask the shop owner to help you back in.</p>
+      <button className="btn wide" onClick={onBack}>Back to sign in</button>
+    </>
+  );
   return sent ? (
     <>
       <p className="muted">If {email} has an account, a reset link is on its way. It works for 15 minutes.</p>

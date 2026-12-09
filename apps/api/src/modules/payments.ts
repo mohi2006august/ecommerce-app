@@ -278,6 +278,7 @@ export async function cleanupExpired() {
   await tx(SYSTEM, async c => {
     await c.query(`DELETE FROM idempotency_keys WHERE created_at < now() - interval '7 days'`);
     await c.query(`DELETE FROM otp_codes WHERE created_at < now() - interval '30 days'`);
+    await c.query(`DELETE FROM rate_limits WHERE reset_at < now() - interval '1 day'`);
   });
   await pool.query(`DELETE FROM sessions WHERE expires_at < now() - interval '30 days'`);
 }

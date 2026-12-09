@@ -4,7 +4,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../app.ts';
 import { config } from '../config.ts';
 import { tx } from '../core/db.ts';
-import { AppError, hmac, rateLimit, S, safeEqual } from '../core/http.ts';
+import { AppError, hmac, S, safeEqual } from '../core/http.ts';
+import { rateLimit } from '../core/limits.ts';
 import { customer, endSession, startSession } from '../core/auth.ts';
 
 const phone = S.str(10, 13, '^(\\+91)?[6-9]\\d{9}$'); // Indian mobile numbers
@@ -18,8 +19,8 @@ export function customerRoutes(app: FastifyInstance, ctx: Ctx) {
   }, async (req, reply) => {
     const shopId = req.shopId!;
     const p = normalise((req.body as { phone: string }).phone);
-    rateLimit(`otp:${shopId}:${p}`, 3, 600_000);
-    rateLimit(`otp-ip:${req.ip}`, 10, 600_000);
+    await rateLimit(`otp:${shopId}:${p}`, 3, 600_000);
+    await rateLimit(`otp-ip:${req.ip}`, 10, 600_000);
     const code = String(randomInt(1_000_000)).padStart(6, '0');
     await tx(shopId, c => c.query(
       `INSERT INTO otp_codes (business_id, phone, code_hash, expires_at) VALUES ($1, $2, $3, now() + interval '5 minutes')`,
@@ -35,7 +36,7 @@ export function customerRoutes(app: FastifyInstance, ctx: Ctx) {
     const shopId = req.shopId!;
     const b = req.body as { phone: string; code: string; name?: string };
     const p = normalise(b.phone);
-    rateLimit(`otp-verify-ip:${req.ip}`, 30, 600_000);
+    await rateLimit(`otp-verify-ip:${req.ip}`, 30, 600_000);
     const party = await tx(shopId, async c => {
       const { rows: [otp] } = await c.query(
         `SELECT id, code_hash, attempts FROM otp_codes

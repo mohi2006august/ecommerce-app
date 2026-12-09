@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { brotliCompress, constants, gzip } from 'node:zlib';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.ts';
+import { PAGE_HEADERS } from '../core/headers.ts';
 import { notFound } from '../core/http.ts';
 import { firstShop } from './catalog.ts';
 
@@ -48,8 +49,8 @@ export function webRoutes(app: FastifyInstance) {
     reply.header('vary', 'Accept-Encoding').header('cache-control', cache).header('x-content-type-options', 'nosniff')
       .header('referrer-policy', 'strict-origin-when-cross-origin');
     if (ext === '.html') {
-      reply.header('x-frame-options', 'SAMEORIGIN'); // nobody else can frame the shop or the counter
-      if (config.production) reply.header('strict-transport-security', 'max-age=15552000');
+      reply.headers(PAGE_HEADERS); // core/headers.ts: what pages may load, and who may frame them
+      if (config.production) reply.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
     }
     return reply.type(TYPES[ext] ?? 'application/octet-stream').send(body);
   }

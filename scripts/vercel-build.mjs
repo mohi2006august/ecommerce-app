@@ -7,6 +7,7 @@
 import { execSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { build } from 'esbuild';
+import { PAGE_HEADERS } from '../apps/api/src/core/headers.ts';
 
 const out = '.vercel/output';
 const pnpm = 'npx --yes pnpm@11.9.0';
@@ -43,7 +44,7 @@ writeFileSync(`${fn}/.vc-config.json`, JSON.stringify({
   maxDuration: 30,
 }, null, 2));
 
-const page = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'SAMEORIGIN' };
+const page = PAGE_HEADERS; // apps/api/src/core/headers.ts: the same security headers the server sends
 writeFileSync(`${out}/config.json`, JSON.stringify({
   version: 3,
   routes: [
