@@ -80,9 +80,11 @@ export function orderRoutes(app: FastifyInstance, ctx: Ctx) {
            WHERE v.id = ANY($1::uuid[]) AND v.archived_at IS NULL AND p.archived_at IS NULL AND p.is_online ORDER BY v.id`,
           [[...qty.keys()]]);
         if (variants.length !== qty.size) throw new AppError(409, 'ITEM_UNAVAILABLE', 'Some items are no longer available');
+        const total = variants.reduce((s, v) => s + v.price_paise * qty.get(v.id)!, 0);
+        // Razorpay can't take a payment under ₹1, so say so before holding any stock.
+        if (total < 100) throw new AppError(400, 'ORDER_TOO_SMALL', 'Online orders must be at least ₹1');
         const locationId = await mainLocation(c);
         for (const v of variants) await reserve(c, v.id, locationId, String(qty.get(v.id)));
-        const total = variants.reduce((s, v) => s + v.price_paise * qty.get(v.id)!, 0);
         const number = `WEB-${await nextNumber(c, cust.businessId, 'web_order')}`;
         const { rows: [o] } = await c.query(
           `INSERT INTO orders (business_id, number, party_id, location_id, status, total_paise, expires_at)
