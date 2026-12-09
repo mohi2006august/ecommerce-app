@@ -6,6 +6,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { About } from './components/About';
 import { BagSheet } from './components/Bag';
 import { Dock, FlyLayer } from './components/Dock';
+import { GlassFilter } from './components/Glass';
 import { Home } from './components/Home';
 import { Lookbook } from './components/Lookbook';
 import { Orders } from './components/Orders';
@@ -78,6 +79,7 @@ export function App() {
       <AnimatePresence>{product && <ProductStage key={product.id} product={product} />}</AnimatePresence>
       <BagSheet />
       <FlyLayer />
+      <GlassFilter />
 
       <AnimatePresence>
         {toast && (

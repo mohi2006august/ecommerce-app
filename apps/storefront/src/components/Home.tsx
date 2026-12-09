@@ -1,20 +1,22 @@
-// The front page: the shop's own fashion daily, printed fresh every morning. The masthead (the shop's
-// name, with today's issue number), the lead story (today's first look), a market report of prices, the
-// index of departments, the day's fashion plates, the notices (how the shop works) and where to find it.
-// Below the fold: the Showpiece of the Day, the 3D rail. Parts the owner hasn't filled in are left out,
-// never made up.
-import { motion, useMotionValue, useScroll, useSpring, useTransform } from 'motion/react';
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+// The front page: the shop's own fashion daily, printed fresh every morning. It opens on the shop itself
+// at opening time (Shopfront: the shutter goes up and you walk in), then the lead story, a market report
+// of prices, the index of departments, the day's fashion plates, a pull quote, the notices (how the shop
+// works) and where to find it. Below the fold, cut with pinking shears: the Showpiece of the Day, the 3D
+// rail. Parts the owner hasn't filled in are left out, never made up.
+import { motion, useScroll, useTransform, type MotionValue } from 'motion/react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Product } from '../lib/api';
 import { look, piecesOf, priceRange, railProducts } from '../lib/look';
 import { reducedMotion } from '../lib/motion';
 import { navigate, usePath } from '../lib/router';
 import { chapterFor, edition, todaysPicks, walkingOrder } from '../lib/story';
 import { catalog, sendRailTo, shop, ui, useStore } from '../lib/store';
-import { Ticker, Wordmark } from './Loud';
+import { Ticker } from './Loud';
+import { Shopfront } from './Shopfront';
 
 const openItem = (p: Product) => navigate(`/item/${encodeURIComponent(p.slug)}`);
 const photo = (p: Product) => p.images[0] ?? null;
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI'];
 /** Scrolls down to the showpiece; with a product, the rail brings that one under the spotlight. */
 export function toShowpiece(id?: string) {
   if (id) { sendRailTo(id); return; }
@@ -28,38 +30,17 @@ export function Home({ finale }: { finale: ReactNode }) {
   const ed = useMemo(() => edition(), []);
   const { order: rail, today } = useMemo(() => walkingOrder(railProducts(products)), [products]);
   const lead = rail[0];
-  const also = rail.slice(1, Math.max(3, today));
+  const also = rail.slice(1, Math.max(4, today));
   const plates = useMemo(() => {
     const picked = todaysPicks(products, 8);
     return picked.length ? picked : products.slice(0, 8);
   }, [products]);
   const info = s?.info ?? {};
-  const looks = rail.length, pieces = Math.max(0, products.length - looks);
-
-  const { scrollY } = useScroll();
-  const squeeze = useTransform(scrollY, [0, 420], [0, 1]); // the masthead thins as you read on
 
   return (
     <main className="daily">
-      <header className="mast">
-        <div className="folio">
-          <span>Vol. {ed.vol} · No. {ed.no}</span>
-          <span className="folio-date">{ed.date}</span>
-          <span>Free to browse</span>
-        </div>
-        <div className="mast-row">
-          <Ear label="Open today" value={info.hours || 'Order any time'} />
-          <h1 className="mast-name">{s?.name ? <Wordmark text={s.name} squeeze={squeeze} /> : <span>&nbsp;</span>}</h1>
-          <Ear label="On the rail" value={looks ? `${looks} looks · ${pieces} pieces` : 'New looks daily'} right />
-        </div>
-        <div className="mast-strap">
-          <span>The daily edition</span>
-          <em>{info.tagline || 'Clothes styled as looks, sold by the piece.'}</em>
-          <span>{s?.address ? s.address.split(',').slice(-2).join(',').trim() : 'Pay online · pick up today'}</span>
-        </div>
-      </header>
-
-      {lead ? <Lead lead={lead} all={products} also={also} /> : <LeadSkeleton />}
+      <Shopfront name={s?.name ?? ''} no={ed.no} vol={ed.vol} date={ed.date} tagline={info.tagline || 'Clothes styled as looks, sold by the piece.'} />
+      {lead ? <CoverStory lead={lead} all={products} also={also} /> : null}
 
       {products.length > 0 && <Ticker className="market" items={products.slice(0, 16).map(quote)} />}
 
@@ -68,6 +49,7 @@ export function Home({ finale }: { finale: ReactNode }) {
         <Plates plates={plates} date={ed.date} />
       </div>
 
+      <PullQuote text="Every look is styled whole on the rail, and every piece in it is yours to take on its own." by={s?.name ? `The ${s.name} rail` : 'The rail'} />
       <Notices pickup={info.pickup} returns={info.returns} />
       <Visit name={s?.name ?? ''} address={s?.address ?? null} phone={info.phone} hours={info.hours} />
 
@@ -84,41 +66,20 @@ function quote(p: Product) {
   return `${p.name.toUpperCase()}  ${priceRange(p).replace('from ', '')}  ${off ? `▼${off}%` : '● NEW'}`;
 }
 
-function Ear({ label, value, right = false }: { label: string; value: string; right?: boolean }) {
-  return (
-    <div className={`ear${right ? ' right' : ''}`}>
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
-/** The lead story: today's first look, its photo leaning towards your pointer and drifting as you scroll. */
-function Lead({ lead, all, also }: { lead: Product; all: Product[]; also: Product[] }) {
+/** The lead story: the headline, the deck, what it's worn with, and the other looks of the day. */
+function CoverStory({ lead, all, also }: { lead: Product; all: Product[]; also: Product[] }) {
   const pieces = piecesOf(lead, all);
   const ch = chapterFor(lead.category);
-  const img = photo(lead);
-  const calm = useMemo(() => reducedMotion(), []);
-  const box = useRef<HTMLDivElement>(null);
-  const px = useMotionValue(0), py = useMotionValue(0);
-  const rx = useSpring(useTransform(py, v => v * -6), { stiffness: 140, damping: 18 });
-  const ry = useSpring(useTransform(px, v => v * 8), { stiffness: 140, damping: 18 });
-  const { scrollYProgress } = useScroll({ target: box, offset: ['start end', 'end start'] });
-  const drift = useTransform(scrollYProgress, [0, 1], calm ? [0, 0] : [22, -22]);
-  const lean = (e: PointerEvent) => {
-    if (calm || e.pointerType !== 'mouse' || !box.current) return;
-    const r = box.current.getBoundingClientRect();
-    px.set((e.clientX - r.left) / r.width - 0.5);
-    py.set((e.clientY - r.top) / r.height - 0.5);
-  };
   return (
     <section className="lead" aria-labelledby="lead-title">
       <div className="lead-text">
         <p className="kicker">Today’s lead · {ch.title}</p>
         <h2 id="lead-title" className="lead-title">{lead.name}</h2>
         <p className="lead-deck story">{lead.description.split('\n')[0] || ch.line || 'Styled on the rail this morning.'}</p>
+      </div>
+      <div className="lead-side">
         <p className="lead-byline">
-          {pieces.length > 0 ? `Worn with ${pieces.map(p => p.name).join(', ')}` : 'A piece on its own'} · <span className="num">{priceRange(lead)}</span>
+          {pieces.length > 0 ? <>Worn with {pieces.map(p => p.name).join(', ')}</> : 'A piece on its own'} · <span className="num">{priceRange(lead)}</span>
         </p>
         <div className="lead-actions">
           <motion.button className="btn accent" whileTap={{ scale: 0.97 }} onClick={() => openItem(lead)}>Shop the look</motion.button>
@@ -137,21 +98,8 @@ function Lead({ lead, all, also }: { lead: Product; all: Product[]; also: Produc
           </ul>
         )}
       </div>
-      <motion.figure
-        ref={box} className="lead-fig" onPointerMove={lean} onPointerLeave={() => { px.set(0); py.set(0); }}
-        style={{ rotateX: rx, rotateY: ry, transformPerspective: 900 }} onClick={() => openItem(lead)}
-      >
-        <div className="lead-plate" style={{ background: `color-mix(in oklab, ${look(lead).face} 34%, var(--paper-2))` }}>
-          {img && <motion.img src={img.url} alt={lead.name} width={img.width} height={img.height} style={{ y: drift }} />}
-        </div>
-        <figcaption><span>Fig. 1</span> {lead.name}, as styled on the rail this morning.</figcaption>
-      </motion.figure>
     </section>
   );
-}
-
-function LeadSkeleton() {
-  return <section className="lead" aria-hidden="true"><div className="lead-text"><div className="skel" style={{ height: 120 }} /></div><div className="lead-fig"><div className="lead-plate skel" /></div></section>;
 }
 
 /** The index: each department with its chapter title; hover shows its first piece, tap goes there on the rail. */
@@ -186,7 +134,7 @@ function Departments({ rail }: { rail: Product[] }) {
   );
 }
 
-/** The day's fashion plates: pieces picked fresh each morning, each with its own price. */
+/** The day's fashion plates: pieces picked fresh each morning, each on a studio sweep with its own price. */
 function Plates({ plates, date }: { plates: Product[]; date: string }) {
   if (!plates.length) return null;
   return (
@@ -196,20 +144,22 @@ function Plates({ plates, date }: { plates: Product[]; date: string }) {
         {plates.map((p, i) => {
           const v = p.variants.reduce((a, b) => (b.price_paise < a.price_paise ? b : a), p.variants[0]);
           const img = photo(p);
+          const off = v?.mrp_paise && v.mrp_paise > v.price_paise ? Math.round((1 - v.price_paise / v.mrp_paise) * 100) : 0;
           return (
             <motion.li
               key={p.id} initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: '0px 0px -8% 0px' }}
               transition={{ type: 'spring', bounce: 0.18, duration: 0.7, delay: (i % 4) * 0.06 }}
             >
               <button onClick={() => openItem(p)}>
-                <span className="plate-img" style={{ background: `color-mix(in oklab, ${look(p).face} 26%, var(--paper-2))` }}>
+                <span className="plate-img">
                   {img && <img src={img.url} alt="" loading="lazy" width={img.width} height={img.height} />}
-                  <span className="plate-no">Pl. {String(i + 1).padStart(2, '0')}</span>
+                  <span className="plate-no">Pl. {ROMAN[i] ?? i + 1}</span>
+                  {off > 0 && <span className="plate-tag num">−{off}%</span>}
                 </span>
                 <span className="plate-name">{p.name}</span>
                 <span className="plate-price num">
                   {priceRange(p)}
-                  {v?.mrp_paise && v.mrp_paise > v.price_paise ? <s>₹{Math.round(v.mrp_paise / 100).toLocaleString('en-IN')}</s> : null}
+                  {off > 0 && <s>₹{Math.round(v.mrp_paise! / 100).toLocaleString('en-IN')}</s>}
                 </span>
               </button>
             </motion.li>
@@ -218,6 +168,27 @@ function Plates({ plates, date }: { plates: Product[]; date: string }) {
       </ul>
     </section>
   );
+}
+
+/** A pull quote that inks itself in, word by word, as you scroll past it. */
+function PullQuote({ text, by }: { text: string; by: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const { scrollYProgress } = useScroll({ target: ref, offset: ['start 85%', 'center 45%'] });
+  const words = text.split(' ');
+  return (
+    <figure ref={ref} className="pull">
+      <span className="pull-mark" aria-hidden="true">“</span>
+      <blockquote aria-label={text}>
+        {words.map((w, i) => <Word key={i} p={scrollYProgress} from={i / words.length} to={(i + 1) / words.length}>{w}</Word>)}
+      </blockquote>
+      <figcaption>{by}</figcaption>
+    </figure>
+  );
+}
+function Word({ p, from, to, children }: { p: MotionValue<number>; from: number; to: number; children: string }) {
+  const calm = useMemo(() => reducedMotion(), []);
+  const opacity = useTransform(p, [from, to], calm ? [1, 1] : [0.16, 1]);
+  return <motion.span aria-hidden="true" style={{ opacity }}>{children} </motion.span>;
 }
 
 /** How the shop works, set as the paper's notices: true for every shop, plus the owner's own words. */
@@ -232,8 +203,9 @@ function Notices({ pickup, returns }: { pickup?: string; returns?: string }) {
     <section className="notices" aria-labelledby="notices-title">
       <h2 id="notices-title" className="section-title">Notices to customers</h2>
       <div className="notices-cols">
-        {items.map(([t, body, go]) => (
+        {items.map(([t, body, go], i) => (
           <article key={t}>
+            <span className="notice-no" aria-hidden="true">{ROMAN[i]}</span>
             <h3>{t}</h3>
             <p>{body}</p>
             {go && <button className="link" onClick={go}>Read more</button>}
@@ -265,11 +237,20 @@ function Visit({ name, address, phone, hours }: { name: string; address: string 
   );
 }
 
-/** The fold: below it, the Showpiece of the Day. The rule draws itself across as you reach it. */
+/**
+ * The fold: the paper is cut with pinking shears into the dark showroom below. A pair of scissors runs
+ * along the cutting line as you scroll down to it.
+ */
 function Fold({ no }: { no: number }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const { scrollYProgress } = useScroll({ target: ref, offset: ['start end', 'start 35%'] });
+  const cut = useTransform(scrollYProgress, [0, 1], ['0%', '100%']);
   return (
-    <motion.button className="fold" onClick={() => toShowpiece()} initial="off" whileInView="on" viewport={{ once: true, margin: '0px 0px -15% 0px' }}>
-      <motion.span className="fold-rule" variants={{ off: { scaleX: 0 }, on: { scaleX: 1 } }} transition={{ duration: 0.9, ease: [0.2, 0.8, 0.2, 1] }} />
+    <motion.button ref={ref} className="fold" onClick={() => toShowpiece()}>
+      <span className="fold-line" aria-hidden="true">
+        <motion.span className="fold-cut" style={{ width: cut }} />
+        <motion.span className="fold-scissors" style={{ left: cut }}>✂</motion.span>
+      </span>
       <span className="fold-text">Below the fold · No. {no}</span>
       <span className="fold-title">The Showpiece of the Day</span>
       <span className="fold-cue">Keep scrolling, the lights come up ↓</span>
@@ -295,4 +276,3 @@ function Deferred({ children }: { children: ReactNode }) {
   }, [on]);
   return <div id="showpiece" ref={ref} className="showpiece">{on ? children : <div className="showpiece-wait" />}</div>;
 }
-

@@ -9,14 +9,18 @@ import { reducedMotion } from '../lib/motion';
  * squeeze: 0 = heavy and tight, 1 = hairline and spread out. Each word is its own line on narrow
  * screens; each letter rises from behind a mask, a little after the one before.
  */
-export function Wordmark({ text, squeeze, className = '', delay = 0.1 }: { text: string; squeeze?: MotionValue<number>; className?: string; delay?: number }) {
+export function Wordmark({ text, squeeze, className = '', delay = 0.1, spread: spreads = true }: {
+  text: string; squeeze?: MotionValue<number>; className?: string; delay?: number;
+  /** false: only the weight thins; the letters keep their spacing (for a name sized to fit its line). */
+  spread?: boolean;
+}) {
   const calm = useMemo(() => reducedMotion(), []);
   const still = useMotionValue(0);
   const axes = useTransform(squeeze ?? still, t => `"wght" ${Math.round(820 - 420 * t)}`);
   const spread = useTransform(squeeze ?? still, t => `${(-0.03 + 0.12 * t).toFixed(3)}em`);
   let n = 0;
   return (
-    <motion.span className={`wordmark ${className}`} style={squeeze && !calm ? { fontVariationSettings: axes, letterSpacing: spread } : undefined} aria-label={text} role="img">
+    <motion.span className={`wordmark ${className}`} style={squeeze && !calm ? { fontVariationSettings: axes, ...(spreads ? { letterSpacing: spread } : {}) } : undefined} aria-label={text} role="img">
       {text.split(' ').map((word, w) => (
         <span key={w} className="wordmark-word" aria-hidden="true">
           {[...word].map((ch, i) => (
