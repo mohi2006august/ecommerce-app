@@ -1,7 +1,8 @@
 // Counters, registered devices, cashier PIN switching and manager overrides (docs/STAFF_AND_PERMISSIONS.md §2, §5).
 import type { FastifyInstance } from 'fastify';
 import { audit, tx, type Db } from '../core/db.ts';
-import { AppError, newToken, notFound, rateLimit, S, setCookie, sha256 } from '../core/http.ts';
+import { AppError, newToken, notFound, S, setCookie, sha256 } from '../core/http.ts';
+import { rateLimit } from '../core/limits.ts';
 import { DEVICE_COOKIE, deviceCounter, hashPassword, staff, startSession, verifyPassword } from '../core/auth.ts';
 
 const pin = S.str(4, 6, '^\\d{4,6}$');
@@ -89,7 +90,7 @@ export function deviceRoutes(app: FastifyInstance) {
   // Cashier quick switch on a registered counter.
   app.post('/api/v1/auth/pin', { config: { auth: 'public' }, schema: { body: S.obj({ user_id: S.uuid, pin }, ['user_id', 'pin']) } }, async (req, reply) => {
     const counter = await deviceCounter(req);
-    rateLimit(`pin:${counter.id}`, 30, 900_000);
+    await rateLimit(`pin:${counter.id}`, 30, 900_000);
     const b = req.body as { user_id: string; pin: string };
     const r = await tx(counter.business_id, async c => {
       const res = await checkPin(c, b.user_id, b.pin);
@@ -107,7 +108,7 @@ export function deviceRoutes(app: FastifyInstance) {
     schema: { body: S.obj({ user_id: S.uuid, pin, permission: { enum: ['sales.discount', 'returns.refund_cash', 'stock.adjust'] }, max_value: { type: 'number', minimum: 0 } }, ['user_id', 'pin', 'permission', 'max_value']) },
   }, async (req, reply) => {
     const counter = await deviceCounter(req);
-    rateLimit(`pin:${counter.id}`, 30, 900_000);
+    await rateLimit(`pin:${counter.id}`, 30, 900_000);
     const b = req.body as { user_id: string; pin: string; permission: string; max_value: number };
     const token = newToken();
     const r = await tx(counter.business_id, async c => {

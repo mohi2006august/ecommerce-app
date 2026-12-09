@@ -44,16 +44,6 @@ export function setCookie(reply: FastifyReply, name: string, value: string, path
     `${name}=${value}; Path=${path}; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Lax${config.production ? '; Secure' : ''}`);
 }
 
-// shortcut: in-memory, per process; move to Redis or the database when running more than one API instance
-const hits = new Map<string, { n: number; reset: number }>();
-export function rateLimit(key: string, max: number, windowMs: number) {
-  const now = Date.now();
-  if (hits.size > 10_000) for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
-  const h = hits.get(key);
-  if (!h || h.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
-  else if (++h.n > max) throw new AppError(429, 'RATE_LIMITED', 'Too many attempts. Try again later.');
-}
-
 /**
  * Makes a money/stock POST safe to retry: same Idempotency-Key + same request → the first response
  * again, never a second order or adjustment.

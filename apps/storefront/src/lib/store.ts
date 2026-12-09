@@ -34,7 +34,20 @@ export async function loadShop() {
   catalog.set(products.products);
 }
 export const refreshCatalog = async () => catalog.set((await api<{ products: Product[] }>('/products')).products);
+// Whether this browser has signed in here before (a hint only: no token, nothing personal). Visitors who
+// never have aren't asked about, so the server isn't asked "who's this?" on every visit just to say nobody.
+const SIGNED_IN = `signed-in:${SHOP}`;
+me.subscribe(() => {
+  try {
+    const v = me.get();
+    if (v) localStorage.setItem(SIGNED_IN, '1');
+    else if (v === null) localStorage.removeItem(SIGNED_IN);
+  } catch { /* private mode */ }
+});
 export async function loadMe() {
+  let hint = true;
+  try { hint = localStorage.getItem(SIGNED_IN) === '1'; } catch { /* private mode: ask */ }
+  if (!hint) { me.set(null); return; }
   try { me.set((await api<{ customer: Customer }>('/me')).customer); } catch { me.set(null); }
 }
 

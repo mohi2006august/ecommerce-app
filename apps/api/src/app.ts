@@ -61,6 +61,13 @@ export function buildApp(deps: Deps) {
     await authenticate(req);
   });
 
+  // Answers carry personal data (orders, accounts, the till): no browser or shared cache keeps them unless
+  // a route says otherwise (photos are cached for good). And no answer is ever sniffed as another type.
+  app.addHook('onSend', async (_req, reply) => {
+    if (!reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store');
+    reply.header('x-content-type-options', 'nosniff');
+  });
+
   app.setErrorHandler<Err>((err, req, reply) => {
     const e = err instanceof AppError ? err
       : err.validation ? new AppError(400, 'VALIDATION_FAILED', err.message, {

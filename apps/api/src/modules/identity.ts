@@ -4,7 +4,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../app.ts';
 import { config } from '../config.ts';
 import { audit, pool, SYSTEM, tx } from '../core/db.ts';
-import { AppError, newToken, notFound, rateLimit, S, sha256, slugify } from '../core/http.ts';
+import { AppError, newToken, notFound, S, sha256, slugify } from '../core/http.ts';
+import { rateLimit } from '../core/limits.ts';
 import { dummyHash, endSession, hashPassword, staff, startSession, verifyPassword } from '../core/auth.ts';
 import { decrypt, encrypt, toBase32, totpValid } from '../core/crypto.ts';
 import { DEFAULT_ROLES } from '../core/permissions.ts';
@@ -39,7 +40,9 @@ async function signupOpen() {
 }
 
 export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get('/api/v1/auth/signup', { config: { auth: 'public' } }, async () => ({ open: await signupOpen() }));
+  // reset_by_email: whether a reset link can actually be sent (only the local test sender exists so far, so
+  // not in production); the staff app says so instead of promising an email that can't arrive.
+  app.get('/api/v1/auth/signup', { config: { auth: 'public' } }, async () => ({ open: await signupOpen(), reset_by_email: !config.production }));
 
   // Creates a business with its owner, default roles, main location and chart of accounts.
   app.post('/api/v1/auth/signup', {
@@ -51,7 +54,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
       }, ['business_name', 'name', 'email', 'password']),
     },
   }, async (req, reply) => {
-    rateLimit(`signup:${req.ip}`, 5, 3_600_000);
+    await rateLimit(`signup:${req.ip}`, 5, 3_600_000);
     if (!(await signupOpen())) throw new AppError(403, 'SIGNUP_CLOSED', 'This shop is already set up. Ask the owner to invite you.');
     const b = req.body as {
       business_name: string; shop_slug?: string; name: string; email: string; password: string; state_code?: string; gstin?: string;
@@ -85,8 +88,8 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
     schema: { body: S.obj({ email: S.email, password: S.str(1, 200), shop: slug }, ['email', 'password']) },
   }, async (req, reply) => {
     const b = req.body as { email: string; password: string; shop?: string };
-    rateLimit(`login-ip:${req.ip}`, 30, 900_000);
-    rateLimit(`login:${b.email.toLowerCase()}`, 10, 900_000);
+    await rateLimit(`login-ip:${req.ip}`, 30, 900_000);
+    await rateLimit(`login:${b.email.toLowerCase()}`, 10, 900_000);
     const { rows: [user] } = await pool.query('SELECT id, password_hash, totp_enabled_at FROM users WHERE lower(email) = lower($1)', [b.email]);
     const ok = await verifyPassword(b.password, user?.password_hash ?? await dummyHash);
     if (!user || !ok) throw new AppError(401, 'INVALID_CREDENTIALS', 'Wrong email or password');
@@ -117,7 +120,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
     config: { auth: 'public' },
     schema: { body: S.obj({ ticket: S.str(20, 100), code: S.str(6, 6, '^\\d{6}$') }, ['ticket', 'code']) },
   }, async (req, reply) => {
-    rateLimit(`totp-ip:${req.ip}`, 20, 900_000);
+    await rateLimit(`totp-ip:${req.ip}`, 20, 900_000);
     const b = req.body as { ticket: string; code: string };
     const { rows: [t] } = await pool.query(
       `UPDATE auth_tickets SET attempts = attempts + 1
@@ -158,15 +161,18 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/v1/auth/password/forgot', { config: { auth: 'public' }, schema: { body: S.obj({ email: S.email }, ['email']) } }, async (req, reply) => {
     const email = (req.body as { email: string }).email;
-    rateLimit(`forgot-ip:${req.ip}`, 5, 3_600_000);
-    rateLimit(`forgot:${email.toLowerCase()}`, 3, 3_600_000);
+    await rateLimit(`forgot-ip:${req.ip}`, 5, 3_600_000);
+    await rateLimit(`forgot:${email.toLowerCase()}`, 3, 3_600_000);
     const { rows: [u] } = await pool.query('SELECT id, email FROM users WHERE lower(email) = lower($1)', [email]);
     if (u) {
       const token = newToken();
       await pool.query(
         `INSERT INTO auth_tickets (kind, user_id, token_hash, expires_at) VALUES ('password_reset', $1, $2, now() + interval '15 minutes')`,
         [u.id, sha256(token)]);
-      await ctx.sendEmail(u.email, 'Reset your password', `Open this link within 15 minutes:\n${config.staffAppUrl}/reset-password#token=${token}`);
+      // A failure to send (no email service set up) goes to the log, never to the answer: the answer must
+      // not reveal whether the email has an account.
+      await ctx.sendEmail(u.email, 'Reset your password', `Open this link within 15 minutes:\n${config.staffAppUrl}/reset-password#token=${token}`)
+        .catch(err => req.log.error({ err }, 'password reset email not sent'));
     }
     return reply.code(204).send(); // same answer whether or not the email exists
   });
@@ -175,7 +181,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
     config: { auth: 'public' },
     schema: { body: S.obj({ token: S.str(20, 100), password }, ['token', 'password']) },
   }, async (req, reply) => {
-    rateLimit(`reset-ip:${req.ip}`, 10, 900_000);
+    await rateLimit(`reset-ip:${req.ip}`, 10, 900_000);
     const b = req.body as { token: string; password: string };
     const hash = await hashPassword(b.password);
     const { rows: [t] } = await pool.query(
@@ -223,7 +229,7 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
     config: { auth: 'public' },
     schema: { body: S.obj({ token: S.str(20, 100), password }, ['token', 'password']) },
   }, async (req, reply) => {
-    rateLimit(`invite-accept:${req.ip}`, 10, 900_000);
+    await rateLimit(`invite-accept:${req.ip}`, 10, 900_000);
     const b = req.body as { token: string; password: string };
     const invalid = new AppError(400, 'INVITE_INVALID', 'This invite link is invalid, already used or expired');
     const { rows: [inv] } = await tx(SYSTEM, c => c.query(

@@ -20,7 +20,8 @@ export function Login({ onDone }: { onDone: (me: Me) => void }) {
   const [forgot, setForgot] = useState(false);
   const [canSetUp, setCanSetUp] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
-  useEffect(() => { api<{ open: boolean }>('/auth/signup').then(r => setCanSetUp(r.open), () => {}); }, []);
+  const [byEmail, setByEmail] = useState(true);
+  useEffect(() => { api<{ open: boolean; reset_by_email?: boolean }>('/auth/signup').then(r => { setCanSetUp(r.open); setByEmail(r.reset_by_email !== false); }, () => {}); }, []);
 
   async function run(fn: () => Promise<void>) {
     setBusy(true);
@@ -47,7 +48,7 @@ export function Login({ onDone }: { onDone: (me: Me) => void }) {
       <motion.div className="login-card" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ type: 'spring', bounce: 0, duration: 0.45 }}>
         <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" width="48" height="48" />
         <h1>{settingUp ? 'Set up your shop' : forgot ? 'Reset your password' : 'Staff sign in'}</h1>
-        {settingUp ? <SetUpShop onDone={onDone} onBack={() => setSettingUp(false)} /> : forgot ? <ForgotPassword onBack={() => setForgot(false)} /> : !ticket ? (
+        {settingUp ? <SetUpShop onDone={onDone} onBack={() => setSettingUp(false)} /> : forgot ? <ForgotPassword byEmail={byEmail} onBack={() => setForgot(false)} /> : !ticket ? (
           <form onSubmit={signIn}>
             <label className="field-label">Email<input className="input" type="email" autoComplete="username" required autoFocus value={email} onChange={e => setEmail(e.target.value)} /></label>
             <label className="field-label">Password<input className="input" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} /></label>

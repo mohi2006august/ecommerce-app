@@ -32,12 +32,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   } catch (e) {
     ready = undefined; // try again on the next request
     console.error('The API could not start', e);
-    const err = e as { code?: string; message?: string };
-    res.writeHead(503, { 'content-type': 'application/problem+json', 'retry-after': '5' });
-    res.end(JSON.stringify({
-      title: 'The shop could not start', status: 503,
-      code: err.code, detail: err.message?.replace(/postgres(ql)?:\/\/\S+/g, '[database address]'),
-    }));
+    // The reason goes to the logs only; visitors get a plain code, never internal messages.
+    const code = (e as { code?: unknown }).code;
+    res.writeHead(503, { 'content-type': 'application/problem+json', 'retry-after': '5', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ title: 'The shop could not start', status: 503, code: typeof code === 'string' ? code.slice(0, 40) : 'STARTUP_FAILED' }));
     return;
   }
   app.server.emit('request', req, res);
