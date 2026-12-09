@@ -43,8 +43,10 @@ const env = {
 };
 const missing = Object.entries(env).filter(([, v]) => !v).map(([k]) => k);
 for (const k of missing) env[k] = `PASTE_${k}_HERE`;
-// Optional: SMS login codes through 2Factor, once the shop has them in apps/api/.env.
-for (const k of ['TWOFACTOR_API_KEY', 'TWOFACTOR_TEMPLATE']) if (local[k] || before[k]) env[k] = local[k] || before[k];
+// Optional: SMS login codes through 2Factor and password-reset emails through Brevo, once the shop has
+// them in apps/api/.env.
+for (const k of ['TWOFACTOR_API_KEY', 'TWOFACTOR_TEMPLATE', 'BREVO_API_KEY', 'EMAIL_FROM', 'EMAIL_FROM_NAME']) if (local[k] || before[k]) env[k] = local[k] || before[k];
+if (!env.BREVO_API_KEY || !env.EMAIL_FROM) console.log("No BREVO_API_KEY and EMAIL_FROM in apps/api/.env yet: staff can't reset a forgotten password by email on the live site.");
 if (!env.TWOFACTOR_API_KEY) console.log("No TWOFACTOR_API_KEY in apps/api/.env yet: customers can't get login codes on the live site until it's added.");
 writeFileSync('apps/api/.env.vercel', Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
 

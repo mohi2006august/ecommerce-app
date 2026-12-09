@@ -195,6 +195,28 @@ shop's documents (PAN, maybe GST) are needed.
 A failed send shows customers "Couldn't send the code just now"; the server log records 2Factor's
 reason (never the key, which travels in the request address).
 
+## 2d. Password-reset emails: Brevo
+
+Staff who forget their password get a reset link by email. Without a provider the link only prints in
+the API's log in development, and on the live site the staff app says reset by email isn't switched on.
+Brevo sends up to 300 emails a day free, from an address you verify (a domain isn't required, though a
+shop domain lands in fewer spam folders).
+
+1. **Sign up at brevo.com** (free plan). If Brevo asks to review the account before it sends, answer
+   its form; that can take a day.
+2. **Verify the sender:** Senders, Domains & Dedicated IPs → Senders → Add a sender. Use the shop's
+   name and the address emails should come from; Brevo emails that address a link or code to confirm it.
+3. **Create an API key:** SMTP & API → API keys → Generate a new API key (copy it once; Brevo won't
+   show it again).
+4. **Settings:** in `apps/api/.env`, `BREVO_API_KEY` (the key), `EMAIL_FROM` (the verified address) and
+   `EMAIL_FROM_NAME` (for example the shop's name); then in the live settings: re-run
+   `node scripts/make-vercel-env.mjs <address>` and paste again on Vercel (or `fly secrets set` on Fly),
+   and redeploy.
+
+The code posts to `https://api.brevo.com/v3/smtp/email` (`brevoEmailSender` in
+`apps/api/src/core/messaging.ts`). A failed send never shows on the reset screen (the answer is the same
+whether or not the email has an account); the server log records Brevo's reason, never the key.
+
 ---
 
 ## 3. CI/CD pipeline

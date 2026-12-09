@@ -41,7 +41,7 @@ test('password reset: emailed link works once and signs out every session', asyn
   assert.equal((await forgot('nobody@example.com')).statusCode, 204);
   assert.equal(emails.length, 0, 'no email for unknown addresses, same answer');
   assert.equal((await forgot(owner.email)).statusCode, 204);
-  const token = emails.at(-1)!.text.split('#token=')[1].trim();
+  const token = /#token=([\w-]+)/.exec(emails.at(-1)!.text)![1];
 
   const reset = (t: string) => app.inject({ method: 'POST', url: '/api/v1/auth/password/reset', remoteAddress: ip(), payload: { token: t, password: 'a-brand-new-password' } });
   assert.equal((await reset(token)).statusCode, 204);

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { assertRlsApplies } from './core/db.ts';
-import { devEmailSender, smsSender } from './core/messaging.ts';
+import { emailSender, smsSender } from './core/messaging.ts';
 import { razorpayClient } from './modules/payments.ts';
 
 // DATABASE_URL names ./supabase-ca.crt, which the build puts next to this file. Vercel doesn't start
@@ -18,7 +18,7 @@ process.chdir(dirname(fileURLToPath(import.meta.url)));
 const app = buildApp({
   razorpay: razorpayClient(config.razorpay.keyId, config.razorpay.keySecret),
   sendOtp: smsSender(), // 2Factor once TWOFACTOR_API_KEY is set; refused in production until then
-  sendEmail: devEmailSender,
+  sendEmail: emailSender(),
 });
 let ready: Promise<void> | undefined;
 const start = async () => {

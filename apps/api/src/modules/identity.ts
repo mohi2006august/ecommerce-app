@@ -9,6 +9,7 @@ import { rateLimit } from '../core/limits.ts';
 import { dummyHash, endSession, hashPassword, staff, startSession, verifyPassword } from '../core/auth.ts';
 import { decrypt, encrypt, toBase32, totpValid } from '../core/crypto.ts';
 import { DEFAULT_ROLES } from '../core/permissions.ts';
+import { emailReady } from '../core/messaging.ts';
 import { seedAccounts } from '../core/posting.ts';
 
 const password = S.str(10, 200);
@@ -40,9 +41,9 @@ async function signupOpen() {
 }
 
 export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
-  // reset_by_email: whether a reset link can actually be sent (only the local test sender exists so far, so
-  // not in production); the staff app says so instead of promising an email that can't arrive.
-  app.get('/api/v1/auth/signup', { config: { auth: 'public' } }, async () => ({ open: await signupOpen(), reset_by_email: !config.production }));
+  // reset_by_email: whether a reset link can actually be sent (Brevo set up, or local dev where it prints);
+  // otherwise the staff app says so instead of promising an email that can't arrive.
+  app.get('/api/v1/auth/signup', { config: { auth: 'public' } }, async () => ({ open: await signupOpen(), reset_by_email: !config.production || emailReady() }));
 
   // Creates a business with its owner, default roles, main location and chart of accounts.
   app.post('/api/v1/auth/signup', {
@@ -171,8 +172,14 @@ export function identityRoutes(app: FastifyInstance, ctx: Ctx) {
         [u.id, sha256(token)]);
       // A failure to send (no email service set up) goes to the log, never to the answer: the answer must
       // not reveal whether the email has an account.
-      await ctx.sendEmail(u.email, 'Reset your password', `Open this link within 15 minutes:\n${config.staffAppUrl}/reset-password#token=${token}`)
-        .catch(err => req.log.error({ err }, 'password reset email not sent'));
+      const text = [
+        'Someone asked to reset the password for your staff account.',
+        '',
+        `If it was you, open this link within 15 minutes to choose a new password:\n${config.staffAppUrl}/reset-password#token=${token}`,
+        '',
+        'If it wasn’t you, ignore this email: your password stays as it is, and the link stops working on its own.',
+      ].join('\n');
+      await ctx.sendEmail(u.email, 'Reset your password', text).catch(err => req.log.error({ err }, 'password reset email not sent'));
     }
     return reply.code(204).send(); // same answer whether or not the email exists
   });
